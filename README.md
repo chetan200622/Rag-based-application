@@ -8,16 +8,12 @@ HTML, CSS, and JavaScript and is served by the application.
 
 ## Screenshots
 
-<details>
-<summary>View the chatbot, team management, and knowledge base</summary>
-
 ![Chatbot assigning tasks](demo_documents/demo_images_for_readme/1.png)
 
 ![Team management](demo_documents/demo_images_for_readme/2.png)
 
 ![Knowledge base](demo_documents/demo_images_for_readme/3.png)
 
-</details>
 
 ## Features
 
