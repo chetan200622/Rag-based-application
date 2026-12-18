@@ -1,17 +1,30 @@
 """User CRUD + the fuzzy "who did they mean?" lookup the chatbot relies on."""
 import difflib
+from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from db.models import ROLES, User
+from db.models import (
+    EMPLOYMENT_STATUSES,
+    EMPLOYMENT_TYPES,
+    PROBATION_STATUSES,
+    ROLES,
+    User,
+)
 from db.session import get_session
 
 
 async def get_user_by_id(user_id: str) -> Optional[User]:
     async with get_session() as session:
         return await session.get(User, user_id)
+
+
+async def get_user_by_employee_id(employee_id: str) -> Optional[User]:
+    async with get_session() as session:
+        res = await session.execute(select(User).where(User.employee_id == employee_id.strip()))
+        return res.scalar_one_or_none()
 
 
 async def get_user_by_email(email: str) -> Optional[User]:
@@ -38,6 +51,16 @@ async def _next_employee_id(session: AsyncSession) -> str:
     return f"E{highest + 1:03d}"
 
 
+def derive_probation_status(employment_type: str, employment_status: str) -> str:
+    if employment_type == "intern" or employment_status == "not_applicable":
+        return "not_applicable"
+    if employment_status == "confirmed":
+        return "completed"
+    if employment_status == "probation":
+        return "on_probation"
+    return "pending"
+
+
 async def create_user(
     *,
     name: str,
@@ -46,21 +69,58 @@ async def create_user(
     role: str = "employee",
     department: str = "General",
     job_title: str = "",
+    employee_id: Optional[str] = None,
+    manager_id: Optional[str] = None,
+    office: str = "",
+    employment_type: str = "permanent",
+    employment_status: str = "pending_onboarding",
+    probation_status: Optional[str] = None,
+    joining_date: Optional[date] = None,
+    remote_compatible: bool = True,
 ) -> User:
     if role not in ROLES:
         raise ValueError(f"role must be one of {ROLES}")
+    if employment_type not in EMPLOYMENT_TYPES:
+        raise ValueError(f"employment_type must be one of {EMPLOYMENT_TYPES}")
+    if employment_status not in EMPLOYMENT_STATUSES:
+        raise ValueError(f"employment_status must be one of {EMPLOYMENT_STATUSES}")
+    resolved_probation = probation_status or derive_probation_status(employment_type, employment_status)
+    if resolved_probation not in PROBATION_STATUSES:
+        raise ValueError(f"probation_status must be one of {PROBATION_STATUSES}")
+
     async with get_session() as session:
         dup = await session.execute(select(User.id).where(func.lower(User.email) == email.strip().lower()))
         if dup.scalar_one_or_none():
             raise ValueError("A user with this email already exists")
+
+        eid = employee_id.strip() if employee_id else await _next_employee_id(session)
+        dup_eid = await session.execute(select(User.id).where(User.employee_id == eid))
+        if dup_eid.scalar_one_or_none():
+            raise ValueError(f"A user with employee_id '{eid}' already exists")
+
+        mgr_eid = manager_id.strip() if manager_id else None
+        if mgr_eid:
+            if mgr_eid == eid:
+                raise ValueError("An employee cannot be their own manager")
+            mgr = (await session.execute(select(User.id).where(User.employee_id == mgr_eid))).scalar_one_or_none()
+            if not mgr:
+                raise ValueError(f"Manager '{mgr_eid}' not found")
+
         user = User(
-            employee_id=await _next_employee_id(session),
+            employee_id=eid,
             name=name.strip(),
             email=email.strip().lower(),
             password_hash=password_hash,
             role=role,
             department=department.strip() or "General",
             job_title=job_title.strip(),
+            manager_id=mgr_eid,
+            office=(office or "").strip(),
+            employment_type=employment_type,
+            employment_status=employment_status,
+            probation_status=resolved_probation,
+            joining_date=joining_date,
+            remote_compatible=bool(remote_compatible),
         )
         session.add(user)
         await session.flush()
@@ -68,16 +128,51 @@ async def create_user(
 
 
 async def update_user(user_id: str, **fields: Any) -> Optional[User]:
-    allowed = {"name", "role", "department", "job_title", "is_active", "password_hash"}
+    allowed = {
+        "name",
+        "role",
+        "department",
+        "job_title",
+        "is_active",
+        "password_hash",
+        "manager_id",
+        "office",
+        "employment_type",
+        "employment_status",
+        "probation_status",
+        "joining_date",
+        "remote_compatible",
+    }
+    nullable_fields = {"manager_id", "joining_date"}
     async with get_session() as session:
         user = await session.get(User, user_id)
         if not user:
             return None
         for key, value in fields.items():
-            if key in allowed and value is not None:
-                if key == "role" and value not in ROLES:
-                    raise ValueError(f"role must be one of {ROLES}")
-                setattr(user, key, value)
+            if key not in allowed:
+                continue
+            if value is None and key not in nullable_fields:
+                continue
+            if key == "role" and value not in ROLES:
+                raise ValueError(f"role must be one of {ROLES}")
+            if key == "employment_type" and value not in EMPLOYMENT_TYPES:
+                raise ValueError(f"employment_type must be one of {EMPLOYMENT_TYPES}")
+            if key == "employment_status" and value not in EMPLOYMENT_STATUSES:
+                raise ValueError(f"employment_status must be one of {EMPLOYMENT_STATUSES}")
+            if key == "probation_status" and value not in PROBATION_STATUSES:
+                raise ValueError(f"probation_status must be one of {PROBATION_STATUSES}")
+            if key == "manager_id":
+                if value:
+                    mgr_eid = str(value).strip()
+                    if mgr_eid == user.employee_id:
+                        raise ValueError("An employee cannot be their own manager")
+                    mgr = (await session.execute(select(User.id).where(User.employee_id == mgr_eid))).scalar_one_or_none()
+                    if not mgr:
+                        raise ValueError(f"Manager '{mgr_eid}' not found")
+                    value = mgr_eid
+                else:
+                    value = None
+            setattr(user, key, value)
         await session.flush()
         return user
 

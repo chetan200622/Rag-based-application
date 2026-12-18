@@ -10,7 +10,7 @@ const pct = (n) => n.toLocaleString();
 
 export async function mount(root) {
   const me = app.user;
-  const staff = app.isStaff();
+  const staff = me.role === "hr";
   let docs = [];
   let filter = "";
 

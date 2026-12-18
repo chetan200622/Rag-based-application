@@ -1,47 +1,233 @@
 """Idempotent schema setup + first-run seeding. Runs on every app start.
 
 `Base.metadata.create_all` only creates *missing* tables, so columns added in
-later versions (threads.user_id, messages.tool_used/tool_result) are applied
-with `ADD COLUMN IF NOT EXISTS`. Existing data is never dropped.
+later versions are applied with `ADD COLUMN IF NOT EXISTS` before or after
+`create_all`. Existing users, tasks, notifications, and chat history are preserved.
 """
-from sqlalchemy import text
+import json
+from pathlib import Path
+from typing import Any, Dict, List
+
+from sqlalchemy import func, select, text
 
 from app.config import settings
 from app.logging_config import logger
 from app.security import hash_password
-from db.models import Base
-from db.session import engine
-from db.user_repository import count_users, create_user, get_user_by_email, update_user
+from core.timeutil import parse_date
+from db.leave_repository import ensure_leave_balance
+from db.models import Base, LeaveRequest, User
+from db.session import engine, get_session
+from db.user_repository import create_user, derive_probation_status, get_user_by_email, update_user
 
-_MIGRATIONS = [
+_PRE_CREATE_USER_MIGRATIONS = [
+    """
+    DO $$ BEGIN
+        IF to_regclass('public.users') IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_users_employee_id') THEN
+            IF EXISTS (SELECT 1 FROM pg_class WHERE relname = 'ix_users_employee_id') THEN
+                ALTER TABLE users ADD CONSTRAINT uq_users_employee_id UNIQUE USING INDEX ix_users_employee_id;
+            ELSE
+                ALTER TABLE users ADD CONSTRAINT uq_users_employee_id UNIQUE (employee_id);
+            END IF;
+        END IF;
+    END $$;
+    """,
+    "ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS manager_id VARCHAR REFERENCES users(employee_id)",
+    "ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS office VARCHAR NOT NULL DEFAULT ''",
+    "ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS employment_type VARCHAR NOT NULL DEFAULT 'permanent'",
+    "ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS employment_status VARCHAR NOT NULL DEFAULT 'pending_onboarding'",
+    "ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS probation_status VARCHAR NOT NULL DEFAULT 'pending'",
+    "ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS joining_date DATE",
+    "ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS remote_compatible BOOLEAN NOT NULL DEFAULT TRUE",
+    "CREATE INDEX IF NOT EXISTS ix_users_manager_id ON users (manager_id)",
+]
+
+_POST_CREATE_MIGRATIONS = [
     "ALTER TABLE threads ADD COLUMN IF NOT EXISTS user_id VARCHAR",
     "ALTER TABLE messages ADD COLUMN IF NOT EXISTS tool_used VARCHAR",
     "ALTER TABLE messages ADD COLUMN IF NOT EXISTS tool_result JSON",
     "CREATE INDEX IF NOT EXISTS ix_threads_user_id ON threads (user_id)",
 ]
 
-_DEMO_USERS = [
-    ("Ashish Kumar", "hr@company.com", "hr", "Technical", "HR Manager"),
-    ("John Doe", "rohan@company.com", "manager", "Frontend", "Engineering Manager"),
-    ("Rohan", "priya@company.com", "employee", "Frontend", "Software Engineer"),
-    ("Priya Sharma", "priya@company.com", "employee", "Frontend", "Software Engineer"),
-    ("Priya Sharma", "priya@company.com", "employee", "Frontend", "Software Engineer"),
-    ("Rohan Mehta", "rohan@company.com", "manager", "Backend", "Engineering Manager"),
-    ("Arjun Singh", "arjun@company.com", "employee", "Backend", "Software Engineer"),
-]
+_SYSTEM_ROLE_MAP = {
+    "employee": "employee",
+    "manager": "manager",
+    "hr_approver": "hr",
+    "finance_approver": "manager",
+}
+
+
+def _dataset_path() -> Path:
+    base = Path(settings.intellihr_data_dir)
+    if not base.is_absolute():
+        base = Path(__file__).resolve().parent.parent / base
+    return base
+
+
+def _load_seed_payload() -> Dict[str, Any]:
+    seed_file = _dataset_path() / "mcp_seed_data" / "synthetic_hr_records.json"
+    if not seed_file.exists():
+        logger.warning(f"Seed data file not found at {seed_file}; skipping Asterbridge demo import.")
+        return {}
+    return json.loads(seed_file.read_text(encoding="utf-8"))
 
 
 async def init_schema() -> None:
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        for stmt in _PRE_CREATE_USER_MIGRATIONS:
+            await conn.execute(text(stmt))
         await conn.run_sync(Base.metadata.create_all)
-        for stmt in _MIGRATIONS:
+        for stmt in _POST_CREATE_MIGRATIONS:
             await conn.execute(text(stmt))
     logger.info("Database schema ready.")
 
 
+async def seed_asterbridge_data(password_plain: str) -> Dict[str, int]:
+    """Idempotently import Asterbridge employees, leave balances, and leave requests."""
+    payload = _load_seed_payload()
+    if not payload:
+        return {"employees_created": 0, "balances_created": 0, "requests_created": 0}
+
+    pw_hash = hash_password(password_plain)
+    employees: List[Dict[str, Any]] = payload.get("employees", [])
+    # Insert top-level managers/approvers first so manager_id FKs resolve cleanly.
+    ordered = sorted(employees, key=lambda e: (0 if not e.get("manager_id") else 1, e["employee_id"]))
+
+    emp_created = 0
+    for emp in ordered:
+        eid = emp["employee_id"].strip()
+        email = emp["email"].strip().lower()
+        role = _SYSTEM_ROLE_MAP.get(emp.get("system_role", "employee"), "employee")
+        etype = emp.get("employment_type", "permanent")
+        estatus = emp.get("employment_status", "confirmed")
+        pstatus = derive_probation_status(etype, estatus)
+        jdate = parse_date(emp.get("joining_date"))
+
+        async with get_session() as session:
+            existing = (
+                await session.execute(
+                    select(User).where(
+                        (User.employee_id == eid) | (func.lower(User.email) == email)
+                    )
+                )
+            ).scalar_one_or_none()
+
+        if existing:
+            # Never overwrite existing passwords or real user accounts; only fill blank HR fields.
+            if existing.employee_id == eid and existing.joining_date is None and jdate is not None:
+                await update_user(
+                    existing.id,
+                    manager_id=emp.get("manager_id"),
+                    office=emp.get("office", ""),
+                    employment_type=etype,
+                    employment_status=estatus,
+                    probation_status=pstatus,
+                    joining_date=jdate,
+                    remote_compatible=emp.get("remote_compatible", True),
+                )
+            continue
+
+        await create_user(
+            employee_id=eid,
+            name=emp["name"],
+            email=email,
+            password_hash=pw_hash,
+            role=role,
+            department=emp.get("department", "General"),
+            job_title=emp.get("job_title", ""),
+            manager_id=emp.get("manager_id"),
+            office=emp.get("office", ""),
+            employment_type=etype,
+            employment_status=estatus,
+            probation_status=pstatus,
+            joining_date=jdate,
+            remote_compatible=emp.get("remote_compatible", True),
+        )
+        emp_created += 1
+
+    bal_created = 0
+    async with get_session() as session:
+        for bal in payload.get("leave_balances", []):
+            eid = bal["employee_id"]
+            ltype = bal["leave_type"]
+            yr = int(bal["year"])
+            before = (
+                await session.execute(
+                    select(User.employee_id).where(User.employee_id == eid)
+                )
+            ).scalar_one_or_none()
+            if not before:
+                continue
+            from db.models import LeaveBalance
+
+            ex = (
+                await session.execute(
+                    select(LeaveBalance.id).where(
+                        LeaveBalance.employee_id == eid,
+                        LeaveBalance.leave_year == yr,
+                        LeaveBalance.leave_type == ltype,
+                    )
+                )
+            ).scalar_one_or_none()
+            if ex is not None:
+                continue
+            # Preserve exact remaining/reserved snapshot; do not invent allocated/used values.
+            await ensure_leave_balance(
+                session,
+                employee_id=eid,
+                leave_type=ltype,
+                leave_year=yr,
+                remaining_days=float(bal["remaining_days"]),
+                reserved_days=float(bal.get("reserved_days", 0.0)),
+                allocated_days=None,
+                used_days=None,
+            )
+            bal_created += 1
+
+    req_created = 0
+    async with get_session() as session:
+        for req in payload.get("requests", []):
+            if req.get("category") != "leave":
+                continue  # Do not import WFH or travel requests into leave_requests.
+            rid = req["request_id"]
+            ex = (
+                await session.execute(select(LeaveRequest.id).where(LeaveRequest.request_id == rid))
+            ).scalar_one_or_none()
+            if ex is not None:
+                continue
+            approvers = req.get("approver_ids") or []
+            status = req.get("status", "pending")
+            raw_reason = req.get("reason") or ""
+            # In the seed data, rejected request LV-27003 stores rejection note in `reason`.
+            mgr_remarks = raw_reason if status == "rejected" and raw_reason else None
+            emp_reason = "" if status == "rejected" else raw_reason
+
+            session.add(
+                LeaveRequest(
+                    request_id=rid,
+                    employee_id=req["employee_id"],
+                    manager_id=approvers[0] if approvers else None,
+                    leave_type=req["leave_type"],
+                    start_date=parse_date(req["start_date"]),
+                    end_date=parse_date(req["end_date"]),
+                    working_days=float(req["working_days"]),
+                    reason=emp_reason,
+                    status=status,
+                    manager_remarks=mgr_remarks,
+                    submitted_date=parse_date(req["submitted_on"]),
+                )
+            )
+            req_created += 1
+
+    return {
+        "employees_created": emp_created,
+        "balances_created": bal_created,
+        "requests_created": req_created,
+    }
+
+
 async def seed_users() -> None:
-    is_first_run = await count_users() == 0
     if settings.admin_email and settings.admin_password:
         existing = await get_user_by_email(settings.admin_email)
         password_hash = hash_password(settings.admin_password)
@@ -53,17 +239,21 @@ async def seed_users() -> None:
                 email=settings.admin_email,
                 password_hash=password_hash,
                 role="hr",
-                department="Human Resources",
+                department="People Operations",
                 job_title="HR Admin",
+                employment_type="permanent",
+                employment_status="confirmed",
+                probation_status="completed",
             )
         logger.info(f"Ensured configured HR admin {settings.admin_email}")
-    if is_first_run and settings.seed_demo_users:
+
+    if settings.seed_demo_users:
         if not settings.demo_password:
             raise RuntimeError("DEMO_PASSWORD must be set when SEED_DEMO_USERS is enabled.")
-        pw = hash_password(settings.demo_password)
-        for name, email, role, dept, title in _DEMO_USERS:
-            try:
-                await create_user(name=name, email=email, password_hash=pw, role=role, department=dept, job_title=title)
-            except ValueError:
-                pass
-        logger.info("Seeded demo users (password from DEMO_PASSWORD).")
+        stats = await seed_asterbridge_data(settings.demo_password)
+        logger.info(
+            "Asterbridge demo seed checked/applied: "
+            f"{stats['employees_created']} employees, "
+            f"{stats['balances_created']} leave balances, "
+            f"{stats['requests_created']} leave requests created."
+        )

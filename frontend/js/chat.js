@@ -180,6 +180,7 @@ export async function mount(root, params) {
     for (const s of sources) {
       if (s === "vector_db") out.push("Knowledge base");
       else if (s.startsWith("external_tools")) continue;
+      else out.push(s);
     }
     return out;
   }

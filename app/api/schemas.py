@@ -62,13 +62,47 @@ class RegisterRequest(BaseModel):
 class CreateUserRequest(RegisterRequest):
     role: str = "employee"
     job_title: str = ""
+    manager_id: Optional[str] = None
+    office: str = ""
+    employment_type: str = "permanent"
+    employment_status: str = "pending_onboarding"
+    joining_date: Optional[str] = None
+    remote_compatible: bool = True
 
 
 class UpdateUserRequest(BaseModel):
     role: Optional[str] = None
     department: Optional[str] = None
     job_title: Optional[str] = None
+    manager_id: Optional[str] = None
+    office: Optional[str] = None
+    employment_type: Optional[str] = None
+    employment_status: Optional[str] = None
+    probation_status: Optional[str] = None
+    joining_date: Optional[str] = None
+    remote_compatible: Optional[bool] = None
     is_active: Optional[bool] = None
+
+
+class BalanceOverrideItem(BaseModel):
+    remaining_days: float = Field(..., ge=0)
+    reserved_days: float = Field(0.0, ge=0)
+    allocated_days: Optional[float] = Field(None, ge=0)
+    used_days: Optional[float] = Field(None, ge=0)
+
+
+class OnboardEmployeeRequest(BaseModel):
+    joining_date: str  # YYYY-MM-DD
+    employment_type: str = "permanent"
+    employment_status: str = "probation"
+    probation_status: Optional[str] = None
+    manager_id: Optional[str] = None
+    department: Optional[str] = None
+    job_title: Optional[str] = None
+    office: Optional[str] = None
+    remote_compatible: Optional[bool] = None
+    leave_year: Optional[int] = None
+    balances: Optional[dict[str, BalanceOverrideItem]] = None
 
 
 class CreateTaskRequest(BaseModel):

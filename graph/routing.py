@@ -41,9 +41,14 @@ def verify_answer_function(state: State) -> str:
         # Assigning/updating a task is an action, not a claim about documents:
         # there is nothing to ground it against, and it must never be retried.
         return "verified"
+    if state.get("final_context") and state.get("tool_used") and not state.get("need_retrieval"):
+        # Pure MCP tool turns must never fall back into RAG rewrite/retrieval.
+        return "verified"
     verification = state.get("verification", "").lower()
     retry_count = state.get("retry_count", 0)
 
+    if verification == "unavailable":
+        return "verified"
     if "yes" in verification:
         return "verified"
     if retry_count >= settings.max_verification_retries:

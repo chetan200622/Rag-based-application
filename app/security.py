@@ -95,5 +95,12 @@ def user_public(user: User) -> Dict:
         "role": user.role,
         "department": user.department,
         "job_title": user.job_title,
+        "manager_id": user.manager_id,
+        "office": user.office,
+        "employment_type": user.employment_type,
+        "employment_status": user.employment_status,
+        "probation_status": user.probation_status,
+        "joining_date": user.joining_date.isoformat() if user.joining_date else None,
+        "remote_compatible": user.remote_compatible,
         "is_active": user.is_active,
     }

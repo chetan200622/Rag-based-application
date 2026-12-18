@@ -4,14 +4,13 @@ Builds and compiles the LangGraph workflow:
   START -> classify_query -> (direct | retrieval | tool | both)
        direct:    generate_direct -> persist_turn -> END
        retrieval: enterprise_retrieve -> is_relevant -> (valid: generate_from_context
-                    | invalid: rewrite_query -> web_search -> is_relevant [loop])
+                    | invalid: rewrite_query -> enterprise_retrieve [internal retry loop])
                   -> verify_answer -> (verified: attach_sources -> persist_turn -> END
-                    | not_verified: rewrite_query -> web_search -> is_relevant [loop])
+                    | not_verified: rewrite_query -> enterprise_retrieve)
        tool:      tool_route -> generate_from_tool -> verify_answer -> ...
        both:      parallel_node -> merge_node -> verify_answer -> ...
 
-All node functions are async, so the compiled graph must be driven with
-`await app.ainvoke(...)` / `await app.astream(...)`.
+Internal policy retrieval never falls back to public web search.
 """
 from functools import lru_cache
 
@@ -31,7 +30,6 @@ def build_graph():
     g.add_node("is_relevant", nodes.is_relevant)
     g.add_node("generate_from_context", nodes.generate_from_context)
     g.add_node("rewrite_query", nodes.rewrite_query_node)
-    g.add_node("web_search", nodes.web_search_node)
     g.add_node("tool_route", nodes.tool_route)
     g.add_node("generate_from_tool", nodes.generate_from_tool)
     g.add_node("verify_answer", nodes.verify_answer)
@@ -56,7 +54,7 @@ def build_graph():
     # direct path: no context to verify, straight to persistence
     g.add_edge("generate_direct", "persist_turn")
 
-    # retrieval / CRAG path
+    # retrieval / internal CRAG path (never falls back to public web search)
     g.add_edge("enterprise_retrieve", "is_relevant")
     g.add_conditional_edges(
         "is_relevant",
@@ -66,8 +64,7 @@ def build_graph():
             "invalid": "rewrite_query",
         },
     )
-    g.add_edge("rewrite_query", "web_search")
-    g.add_edge("web_search", "is_relevant")
+    g.add_edge("rewrite_query", "enterprise_retrieve")
     g.add_edge("generate_from_context", "verify_answer")
 
     # tool-only path

@@ -20,6 +20,15 @@ def today_local() -> date:
     return now_local().date()
 
 
+def reference_today() -> date:
+    """Configurable reference date (defaults to today_local(); allows snapshot testing)."""
+    if settings.reference_date:
+        parsed = parse_date(settings.reference_date)
+        if parsed is not None:
+            return parsed
+    return today_local()
+
+
 def describe_today() -> str:
     """e.g. 'Wednesday, 2026-10-28' - handed to the LLM so it can resolve
     'by Friday' / 'next Monday' into a concrete ISO date."""

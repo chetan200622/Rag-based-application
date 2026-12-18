@@ -1,4 +1,4 @@
-"""Knowledge base: upload documents (HR / managers), list and remove them."""
+"""Knowledge base: upload documents (HR only), list and remove them."""
 import os
 import tempfile
 from datetime import datetime, timezone
@@ -20,7 +20,7 @@ _MAX_BYTES = 15 * 1024 * 1024
 
 
 @router.post("/ingest", response_model=List[IngestResponse])
-async def ingest(files: List[UploadFile] = File(...), user: User = Depends(require_roles("hr", "manager"))):
+async def ingest(files: List[UploadFile] = File(...), user: User = Depends(require_roles("hr"))):
     """Ingest once, available to everyone. Uploading a file whose name already exists
     replaces the old version (new chunks go in first, then the old ones are removed)."""
     responses: List[IngestResponse] = []

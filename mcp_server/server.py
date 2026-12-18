@@ -1,23 +1,21 @@
 """
 FastMCP tool server.
 
-Task tools are thin wrappers over db/task_repository.py, the same code the
-REST API uses. Every task tool takes an `actor_id`: the authenticated user on
-whose behalf the call is made. The MCP client injects it from the logged-in
-session and hides it from the LLM, so the model can never act as someone else.
+Task tools wrap db/task_repository.py; HR & leave read tools wrap db/leave_repository.py.
+Every personal/HR tool takes an `actor_id`: the authenticated user on whose behalf
+the call is made. The MCP client injects it from the logged-in session and hides it
+from the LLM, so the model can never impersonate someone else.
 
-Tools return {"error": "..."} instead of raising, so the assistant can explain
-the problem ("Priya is ambiguous: Priya Sharma, Priya Rao") in plain language.
+Phase 4 adds read-only HR and leave tools; leave write/approval tools remain in Phases 5-6.
 """
 from typing import Any, Dict, List, Optional
 
 from fastmcp import FastMCP
 
-from core.text_processing import stem_text, stem_word
 from core.timeutil import parse_date
+from db import leave_repository as leaves
 from db import task_repository as tasks
-from db.session import get_session
-from db.user_repository import get_user_by_id, resolve_user, user_brief, list_users
+from db.user_repository import get_user_by_id, list_users, user_brief
 
 mcp = FastMCP("enterprise-knowledge-copilot-tools")
 
@@ -25,24 +23,149 @@ mcp = FastMCP("enterprise-knowledge-copilot-tools")
 # is no document to "ground" a confirmation against) and never retries them.
 WRITE_TOOLS = {"assign_task", "update_task"}
 
-_COMPANY_POLICIES = {
-    "leave": "Employees get 24 paid leaves per year.",
-    "work_from_home": "WFH allowed 2 days per week.",
-    "notice_period": "Notice period is 60 days.",
-}
-
-_INTERNAL_KNOWLEDGE = {
-    "onboarding": "New employees must complete training within 7 days.",
-    "security": "MFA is mandatory for all systems.",
-    "vpn": "VPN access required outside office network.",
-}
-
 
 async def _actor(actor_id: Optional[str]):
     user = await get_user_by_id(actor_id) if actor_id else None
     if not user or not user.is_active:
         raise tasks.TaskError("I can't tell who you are - please sign in again.")
     return user
+
+
+# --------------------------------------------------------------------------
+# HR & Leave Read Tools (Phase 4, read-only)
+# --------------------------------------------------------------------------
+
+
+@mcp.tool
+async def get_employee_profile(
+    employee: Optional[str] = None,
+    actor_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Retrieve an employee's profile. Omit `employee` (or use "me") for the
+    authenticated user's full HR profile (employee ID, department, designation,
+    office, joining date, employment type/status, probation status, remote
+    compatibility, manager). Managers may view direct reports; HR may view anyone;
+    employees querying another colleague receive only basic public directory fields.
+    """
+    try:
+        actor = await _actor(actor_id)
+        return await leaves.read_employee_profile(actor, employee=employee)
+    except (tasks.TaskError, leaves.LeaveError, ValueError) as exc:
+        return {"error": str(exc)}
+
+
+@mcp.tool
+async def get_leave_balance(
+    employee: Optional[str] = None,
+    leave_type: Optional[str] = None,
+    leave_year: Optional[int] = None,
+    actor_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Retrieve actual leave balance records (EL, SL, CL) with remaining, reserved,
+    and available days. Omit `employee` (or pass "me") for the signed-in user.
+    Optional filters: `leave_type` (EL | SL | CL) and `leave_year` (e.g. 2027).
+    Unauthorized requests for another employee's balance are denied server-side.
+    """
+    try:
+        actor = await _actor(actor_id)
+        yr = int(leave_year) if leave_year is not None else None
+        return await leaves.read_leave_balances(
+            actor, employee=employee, leave_type=leave_type, leave_year=yr
+        )
+    except (tasks.TaskError, leaves.LeaveError, ValueError) as exc:
+        return {"error": str(exc)}
+
+
+@mcp.tool
+async def get_leave_requests(
+    employee: Optional[str] = None,
+    status: Optional[str] = None,
+    leave_type: Optional[str] = None,
+    start_from: Optional[str] = None,
+    end_to: Optional[str] = None,
+    request_id: Optional[str] = None,
+    actor_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Retrieve leave application records (request ID, leave type, dates, working
+    days, status, assigned approver, and manager remarks). Omit `employee` for the
+    signed-in user's own requests. Supports filters: `status` (pending | approved |
+    rejected | cancelled), `leave_type` (EL | SL | CL | LWP), ISO date range
+    (`start_from`, `end_to`), or `request_id` (e.g. "LV-27001").
+    """
+    try:
+        actor = await _actor(actor_id)
+        return await leaves.read_leave_requests(
+            actor,
+            employee=employee,
+            status=status,
+            leave_type=leave_type,
+            start_from=parse_date(start_from),
+            end_to=parse_date(end_to),
+            request_id=request_id,
+        )
+    except (tasks.TaskError, leaves.LeaveError, ValueError) as exc:
+        return {"error": str(exc)}
+
+
+@mcp.tool
+async def get_manager_details(actor_id: Optional[str] = None) -> Dict[str, Any]:
+    """Retrieve the authenticated employee's assigned reporting manager (ID, name,
+    department, designation, office). Returns unassigned if no manager is set.
+    """
+    try:
+        actor = await _actor(actor_id)
+        return await leaves.read_manager_details(actor)
+    except (tasks.TaskError, leaves.LeaveError, ValueError) as exc:
+        return {"error": str(exc)}
+
+
+@mcp.tool
+async def get_team_members(
+    department: Optional[str] = None,
+    employee: Optional[str] = None,
+    actor_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Manager/HR tool (read-only): retrieve direct reporting employees (by
+    manager_id) for managers, or active employees filtered by department/name for HR.
+    Employees calling this tool are denied.
+    """
+    try:
+        actor = await _actor(actor_id)
+        return await leaves.read_team_members(actor, department=department, employee=employee)
+    except (tasks.TaskError, leaves.LeaveError, ValueError) as exc:
+        return {"error": str(exc)}
+
+
+@mcp.tool
+async def get_team_leave_requests(
+    employee: Optional[str] = None,
+    status: Optional[str] = None,
+    leave_type: Optional[str] = None,
+    start_from: Optional[str] = None,
+    end_to: Optional[str] = None,
+    actor_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Manager/HR tool (read-only): retrieve leave requests for the manager's direct
+    reports or requests assigned to them (HR sees all). Supports `employee`, `status`,
+    `leave_type`, and ISO date filters (`start_from`, `end_to`).
+    """
+    try:
+        actor = await _actor(actor_id)
+        return await leaves.read_team_leave_requests(
+            actor,
+            employee=employee,
+            status=status,
+            leave_type=leave_type,
+            start_from=parse_date(start_from),
+            end_to=parse_date(end_to),
+        )
+    except (tasks.TaskError, leaves.LeaveError, ValueError) as exc:
+        return {"error": str(exc)}
+
+
+# --------------------------------------------------------------------------
+# Existing Task, Directory & Web Search Tools
+# --------------------------------------------------------------------------
 
 
 @mcp.tool
@@ -58,14 +181,12 @@ async def assign_task(
     """Assign a task and notify the people it is assigned to.
 
     - title: short task title (required)
-    - assignees: list of people - names, employee ids (E003) or emails. Use ["me"]
+    - assignees: list of people - names, employee ids (E1001) or emails. Use ["me"]
       for the current user. Omit when assigning to a department or everyone.
     - department: a department name, or "everyone" for the whole company (HR only).
     - description: extra detail, optional.
     - priority: low | medium | high | urgent
-    - due_date: ISO date YYYY-MM-DD, optional. Resolve words like "Friday" or
-      "next Monday" into a concrete date using today's date.
-    One task is created per person; each gets an in-app (and email) notification.
+    - due_date: ISO date YYYY-MM-DD, optional.
     """
     try:
         actor = await _actor(actor_id)
@@ -102,13 +223,10 @@ async def query_tasks(
     - scope: "mine" (assigned to the current user, default), "assigned_by_me"
       (tasks the current user handed out) or "all" (HR only).
     - assigned_to / assigned_by: a person's name, employee id, email or "me".
-      When given they replace `scope`.
     - status: todo | in_progress | done
     - priority: low | medium | high | urgent
     - overdue: true for tasks past their due date and not done
-    - due_from / due_to: ISO dates (inclusive) on the due date
-    - created_from / created_to: ISO dates (inclusive) on when it was assigned.
-      For "today" pass today's date for both.
+    - due_from / due_to / created_from / created_to: ISO dates (inclusive).
     """
     try:
         actor = await _actor(actor_id)
@@ -139,9 +257,8 @@ async def update_task(
     reassign_to: Optional[str] = None,
     actor_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Change a task: mark it todo / in_progress / done, or (for whoever assigned
-    it, and HR) change its priority, due date or assignee. The other party is
-    notified automatically.
+    """Change a task: mark it todo / in_progress / done, or change its priority,
+    due date or assignee (creator/HR only).
     """
     try:
         actor = await _actor(actor_id)
@@ -158,49 +275,35 @@ async def update_task(
 
 
 @mcp.tool
-async def get_employee_details(employee: str, actor_id: Optional[str] = None) -> Dict[str, Any]:
-    """Look up a colleague by name, employee id (E002) or email."""
-    async with get_session() as session:
-        actor = await get_user_by_id(actor_id) if actor_id else None
-        match, candidates = await resolve_user(session, employee, actor)
-    if match:
-        return {"employee": {**user_brief(match), "email": match.email, "job_title": match.job_title}}
-    if candidates:
-        return {"error": "Several people match.", "candidates": [user_brief(c) for c in candidates]}
-    return {"error": "Employee not found"}
-
-
-@mcp.tool
-async def list_employees(department: Optional[str] = None) -> Dict[str, Any]:
-    """List employees, optionally only one department."""
+async def list_employees(
+    department: Optional[str] = None,
+    office: Optional[str] = None,
+    actor_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """List active employees in the company directory (basic directory fields only),
+    optionally filtered by department or office.
+    """
+    try:
+        actor = await _actor(actor_id)
+    except tasks.TaskError as exc:
+        return {"error": str(exc)}
     users = await list_users()
     if department:
         users = [u for u in users if u.department.lower() == department.strip().lower()]
-    return {"count": len(users), "employees": [user_brief(u) for u in users]}
-
-
-@mcp.tool
-async def fetch_company_policy(query: str) -> Dict[str, Any]:
-    """Leave, work-from-home and notice-period policy lookup."""
-    query_stems = set(stem_text(query).split())
-    for key, value in _COMPANY_POLICIES.items():
-        key_stems = stem_text(key.replace("_", " ")).split()
-        if any(stem_word(k) in query_stems for k in key_stems):
-            return {"policy": value}
-    return {"policy": "No matching policy found"}
-
-
-@mcp.tool
-async def search_internal_knowledge(query: str) -> Dict[str, Any]:
-    """Onboarding, security and VPN knowledge base."""
-    query_stems = set(stem_text(query).split())
-    results = [v for k, v in _INTERNAL_KNOWLEDGE.items() if stem_word(k) in query_stems]
-    return {"results": results or ["No relevant knowledge found"]}
+    if office:
+        users = [u for u in users if (u.office or "").lower() == office.strip().lower()]
+    employees = []
+    for u in users:
+        item = {**user_brief(u), "designation": u.job_title, "office": u.office or None}
+        if actor.role in ("hr", "manager"):
+            item["email"] = u.email
+        employees.append(item)
+    return {"count": len(employees), "employees": employees}
 
 
 @mcp.tool
 async def web_search(query: str) -> Dict[str, Any]:
-    """Public web search for anything else."""
+    """Public web search for general non-company information."""
     from ingestion.web_search import duckduckgo_search
 
     results = await duckduckgo_search(query)

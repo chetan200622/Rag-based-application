@@ -1,0 +1,134 @@
+[
+  {
+    "document_id": "HR-01",
+    "title": "Leave and Time-Off Policy",
+    "filename": "HR-01_leave_policy.pdf",
+    "version": "1.0",
+    "effective_date": "2027-01-01",
+    "status": "active",
+    "classification": "internal",
+    "pages": 2,
+    "owner": "People Operations"
+  },
+  {
+    "document_id": "HR-02",
+    "title": "Hybrid Work and Remote Work Policy",
+    "filename": "HR-02_work_from_home_policy.pdf",
+    "version": "1.0",
+    "effective_date": "2027-01-01",
+    "status": "active",
+    "classification": "internal",
+    "pages": 2,
+    "owner": "People Operations"
+  },
+  {
+    "document_id": "HR-03",
+    "title": "Attendance, Working Hours and Holidays",
+    "filename": "HR-03_attendance_policy.pdf",
+    "version": "1.0",
+    "effective_date": "2027-01-01",
+    "status": "active",
+    "classification": "internal",
+    "pages": 2,
+    "owner": "People Operations"
+  },
+  {
+    "document_id": "HR-04",
+    "title": "Business Travel and Reimbursement Policy",
+    "filename": "HR-04_travel_policy.pdf",
+    "version": "1.0",
+    "effective_date": "2027-01-01",
+    "status": "active",
+    "classification": "internal",
+    "pages": 2,
+    "owner": "People Operations"
+  },
+  {
+    "document_id": "HR-05",
+    "title": "Employment, Probation and Onboarding",
+    "filename": "HR-05_employment_policy.pdf",
+    "version": "1.0",
+    "effective_date": "2027-01-01",
+    "status": "active",
+    "classification": "internal",
+    "pages": 2,
+    "owner": "People Operations"
+  },
+  {
+    "document_id": "HR-06",
+    "title": "Payroll, Expenses and Benefits",
+    "filename": "HR-06_payroll_benefits_policy.pdf",
+    "version": "1.0",
+    "effective_date": "2027-01-01",
+    "status": "active",
+    "classification": "internal",
+    "pages": 2,
+    "owner": "People Operations"
+  },
+  {
+    "document_id": "HR-07",
+    "title": "Performance, Learning and Career Development",
+    "filename": "HR-07_performance_policy.pdf",
+    "version": "1.0",
+    "effective_date": "2027-01-01",
+    "status": "active",
+    "classification": "internal",
+    "pages": 2,
+    "owner": "People Operations"
+  },
+  {
+    "document_id": "HR-08",
+    "title": "Code of Conduct and Workplace Concerns",
+    "filename": "HR-08_conduct_policy.pdf",
+    "version": "1.0",
+    "effective_date": "2027-01-01",
+    "status": "active",
+    "classification": "internal",
+    "pages": 2,
+    "owner": "People Operations"
+  },
+  {
+    "document_id": "HR-09",
+    "title": "Information Security and Data Privacy",
+    "filename": "HR-09_information_security_policy.pdf",
+    "version": "1.0",
+    "effective_date": "2027-01-01",
+    "status": "active",
+    "classification": "internal",
+    "pages": 2,
+    "owner": "People Operations"
+  },
+  {
+    "document_id": "HR-10",
+    "title": "Resignation, Notice Period and Offboarding",
+    "filename": "HR-10_offboarding_policy.pdf",
+    "version": "1.0",
+    "effective_date": "2027-01-01",
+    "status": "active",
+    "classification": "internal",
+    "pages": 2,
+    "owner": "People Operations"
+  },
+  {
+    "document_id": "HR-11",
+    "title": "HR Service Desk and Approval Workflow",
+    "filename": "HR-11_hr_service_desk.pdf",
+    "version": "1.0",
+    "effective_date": "2027-01-01",
+    "status": "active",
+    "classification": "internal",
+    "pages": 2,
+    "owner": "People Operations"
+  },
+  {
+    "document_id": "HR-12",
+    "title": "2027 Office Holiday Calendar",
+    "filename": "HR-12_holiday_calendar_2027.pdf",
+    "version": "1.0",
+    "effective_date": "2027-01-01",
+    "status": "active",
+    "classification": "internal",
+    "pages": 2,
+    "owner": "People Operations"
+  }
+]

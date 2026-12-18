@@ -4,7 +4,7 @@ All modules should import `settings` from here instead of calling os.getenv dire
 """
 import secrets
 from functools import lru_cache
-from typing import List
+from typing import List, Optional
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     max_verification_retries: int = 2
     app_timezone: str = "Asia/Kolkata"  # used for "today", "tomorrow", due dates
+    reference_date: Optional[str] = None  # optional YYYY-MM-DD snapshot override for HR evals
+    intellihr_data_dir: str = "intellihr_data"
     cors_origins: str = "*"  # comma-separated list, or *
 
     # Auth

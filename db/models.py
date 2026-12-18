@@ -18,13 +18,16 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -32,6 +35,11 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from app.config import settings
 
 ROLES = ("hr", "manager", "employee")
+EMPLOYMENT_TYPES = ("permanent", "fixed_term", "intern")
+EMPLOYMENT_STATUSES = ("pending_onboarding", "probation", "confirmed", "not_applicable", "inactive")
+PROBATION_STATUSES = ("pending", "on_probation", "completed", "not_applicable")
+LEAVE_TYPES = ("EL", "SL", "CL", "LWP")
+LEAVE_REQUEST_STATUSES = ("pending", "approved", "rejected", "cancelled")
 TASK_STATUSES = ("todo", "in_progress", "done")
 TASK_PRIORITIES = ("low", "medium", "high", "urgent")
 
@@ -58,17 +66,91 @@ class Document(Base):
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (UniqueConstraint("employee_id", name="uq_users_employee_id"),)
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
-    employee_id: Mapped[str] = mapped_column(String, unique=True, index=True)  # E001, E002 ...
+    employee_id: Mapped[str] = mapped_column(String, index=True)  # E1001, E2001 ...
     name: Mapped[str] = mapped_column(String)
     email: Mapped[str] = mapped_column(String, unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String)
     role: Mapped[str] = mapped_column(String, default="employee")
     department: Mapped[str] = mapped_column(String, default="General")
     job_title: Mapped[str] = mapped_column(String, default="")
+    manager_id: Mapped[Optional[str]] = mapped_column(
+        String, ForeignKey("users.employee_id"), nullable=True, index=True
+    )
+    office: Mapped[str] = mapped_column(String, default="")
+    employment_type: Mapped[str] = mapped_column(String, default="permanent")
+    employment_status: Mapped[str] = mapped_column(String, default="pending_onboarding")
+    probation_status: Mapped[str] = mapped_column(String, default="pending")
+    joining_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    remote_compatible: Mapped[bool] = mapped_column(Boolean, default=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LeaveBalance(Base):
+    """Per-employee, per-year, per-leave-type balance snapshot & tracking."""
+
+    __tablename__ = "leave_balances"
+    __table_args__ = (
+        UniqueConstraint("employee_id", "leave_year", "leave_type", name="uq_leave_balance_emp_year_type"),
+        CheckConstraint("remaining_days >= 0", name="ck_leave_balance_remaining_nonneg"),
+        CheckConstraint("reserved_days >= 0", name="ck_leave_balance_reserved_nonneg"),
+        CheckConstraint("reserved_days <= remaining_days", name="ck_leave_balance_reserved_le_remaining"),
+        CheckConstraint("allocated_days IS NULL OR allocated_days >= 0", name="ck_leave_balance_allocated_nonneg"),
+        CheckConstraint("used_days IS NULL OR used_days >= 0", name="ck_leave_balance_used_nonneg"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    employee_id: Mapped[str] = mapped_column(String, ForeignKey("users.employee_id"), index=True)
+    leave_type: Mapped[str] = mapped_column(String)
+    leave_year: Mapped[int] = mapped_column(Integer)
+    allocated_days: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    used_days: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    remaining_days: Mapped[float] = mapped_column(Float, default=0.0)
+    reserved_days: Mapped[float] = mapped_column(Float, default=0.0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    @property
+    def available_days(self) -> float:
+        return round(float(self.remaining_days) - float(self.reserved_days), 2)
+
+
+class LeaveRequest(Base):
+    """Leave requests submitted by employees and routed to their assigned approver."""
+
+    __tablename__ = "leave_requests"
+    __table_args__ = (
+        CheckConstraint("start_date <= end_date", name="ck_leave_request_dates"),
+        CheckConstraint("working_days > 0", name="ck_leave_request_days_pos"),
+        CheckConstraint(
+            "status IN ('pending', 'approved', 'rejected', 'cancelled')",
+            name="ck_leave_request_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    request_id: Mapped[str] = mapped_column(String, unique=True, index=True)  # LV-27001 ...
+    employee_id: Mapped[str] = mapped_column(String, ForeignKey("users.employee_id"), index=True)
+    manager_id: Mapped[Optional[str]] = mapped_column(
+        String, ForeignKey("users.employee_id"), nullable=True, index=True
+    )
+    leave_type: Mapped[str] = mapped_column(String)
+    start_date: Mapped[date] = mapped_column(Date)
+    end_date: Mapped[date] = mapped_column(Date)
+    working_days: Mapped[float] = mapped_column(Float)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String, default="pending", index=True)
+    manager_remarks: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    submitted_date: Mapped[date] = mapped_column(Date)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 class Task(Base):

@@ -1,0 +1,503 @@
+{
+  "snapshot_as_of": "2027-01-08",
+  "synthetic": true,
+  "employees": [
+    {
+      "employee_id": "E1001",
+      "name": "Ananya Rao",
+      "department": "Engineering",
+      "job_title": "Software Engineer",
+      "manager_id": "E2001",
+      "office": "Visakhapatnam",
+      "employment_type": "permanent",
+      "employment_status": "confirmed",
+      "joining_date": "2024-06-10",
+      "remote_compatible": true,
+      "email": "e1001@asterbridge.example",
+      "system_role": "employee"
+    },
+    {
+      "employee_id": "E1002",
+      "name": "Vikram Shah",
+      "department": "Engineering",
+      "job_title": "Associate Engineer",
+      "manager_id": "E2001",
+      "office": "Hyderabad",
+      "employment_type": "permanent",
+      "employment_status": "probation",
+      "joining_date": "2026-11-16",
+      "remote_compatible": true,
+      "email": "e1002@asterbridge.example",
+      "system_role": "employee"
+    },
+    {
+      "employee_id": "E1003",
+      "name": "Meera Nair",
+      "department": "People Operations",
+      "job_title": "HR Associate",
+      "manager_id": "E2002",
+      "office": "Visakhapatnam",
+      "employment_type": "permanent",
+      "employment_status": "confirmed",
+      "joining_date": "2025-03-10",
+      "remote_compatible": true,
+      "email": "e1003@asterbridge.example",
+      "system_role": "employee"
+    },
+    {
+      "employee_id": "E1004",
+      "name": "Rohan Das",
+      "department": "IT Support",
+      "job_title": "Field Support Engineer",
+      "manager_id": "E2001",
+      "office": "Hyderabad",
+      "employment_type": "permanent",
+      "employment_status": "confirmed",
+      "joining_date": "2024-09-02",
+      "remote_compatible": false,
+      "email": "e1004@asterbridge.example",
+      "system_role": "employee"
+    },
+    {
+      "employee_id": "E1005",
+      "name": "Kavya Menon",
+      "department": "Finance",
+      "job_title": "Finance Analyst",
+      "manager_id": "E2003",
+      "office": "Hyderabad",
+      "employment_type": "permanent",
+      "employment_status": "confirmed",
+      "joining_date": "2025-08-04",
+      "remote_compatible": true,
+      "email": "e1005@asterbridge.example",
+      "system_role": "employee"
+    },
+    {
+      "employee_id": "E1006",
+      "name": "Arjun Sen",
+      "department": "Engineering",
+      "job_title": "Engineering Intern",
+      "manager_id": "E2001",
+      "office": "Visakhapatnam",
+      "employment_type": "intern",
+      "employment_status": "not_applicable",
+      "joining_date": "2026-12-01",
+      "remote_compatible": true,
+      "email": "e1006@asterbridge.example",
+      "system_role": "employee"
+    },
+    {
+      "employee_id": "E2001",
+      "name": "Neha Iyer",
+      "department": "Engineering",
+      "job_title": "Engineering Manager",
+      "manager_id": null,
+      "office": "Hyderabad",
+      "employment_type": "permanent",
+      "employment_status": "confirmed",
+      "joining_date": "2023-01-09",
+      "remote_compatible": true,
+      "email": "e2001@asterbridge.example",
+      "system_role": "manager"
+    },
+    {
+      "employee_id": "E2002",
+      "name": "Sahil Verma",
+      "department": "People Operations",
+      "job_title": "HR Manager",
+      "manager_id": null,
+      "office": "Visakhapatnam",
+      "employment_type": "permanent",
+      "employment_status": "confirmed",
+      "joining_date": "2023-02-06",
+      "remote_compatible": true,
+      "email": "e2002@asterbridge.example",
+      "system_role": "hr_approver"
+    },
+    {
+      "employee_id": "E2003",
+      "name": "Divya Krishnan",
+      "department": "Finance",
+      "job_title": "Finance Manager",
+      "manager_id": null,
+      "office": "Hyderabad",
+      "employment_type": "permanent",
+      "employment_status": "confirmed",
+      "joining_date": "2023-07-03",
+      "remote_compatible": true,
+      "email": "e2003@asterbridge.example",
+      "system_role": "finance_approver"
+    },
+    {
+      "employee_id": "FIN-ALT01",
+      "name": "Ishaan Bose",
+      "department": "Finance",
+      "job_title": "Finance Controller",
+      "manager_id": null,
+      "office": "Hyderabad",
+      "employment_type": "permanent",
+      "employment_status": "confirmed",
+      "joining_date": "2023-04-03",
+      "remote_compatible": true,
+      "email": "fin-alt01@asterbridge.example",
+      "system_role": "finance_approver"
+    }
+  ],
+  "leave_balances": [
+    {
+      "employee_id": "E1001",
+      "year": 2027,
+      "leave_type": "EL",
+      "remaining_days": 8,
+      "reserved_days": 2,
+      "available_days": 6
+    },
+    {
+      "employee_id": "E1001",
+      "year": 2027,
+      "leave_type": "SL",
+      "remaining_days": 8,
+      "reserved_days": 0,
+      "available_days": 8
+    },
+    {
+      "employee_id": "E1001",
+      "year": 2027,
+      "leave_type": "CL",
+      "remaining_days": 6,
+      "reserved_days": 0,
+      "available_days": 6
+    },
+    {
+      "employee_id": "E1002",
+      "year": 2027,
+      "leave_type": "EL",
+      "remaining_days": 1.5,
+      "reserved_days": 0,
+      "available_days": 1.5
+    },
+    {
+      "employee_id": "E1002",
+      "year": 2027,
+      "leave_type": "SL",
+      "remaining_days": 8,
+      "reserved_days": 0,
+      "available_days": 8
+    },
+    {
+      "employee_id": "E1002",
+      "year": 2027,
+      "leave_type": "CL",
+      "remaining_days": 6,
+      "reserved_days": 0,
+      "available_days": 6
+    },
+    {
+      "employee_id": "E1003",
+      "year": 2027,
+      "leave_type": "EL",
+      "remaining_days": 4,
+      "reserved_days": 0,
+      "available_days": 4
+    },
+    {
+      "employee_id": "E1003",
+      "year": 2027,
+      "leave_type": "SL",
+      "remaining_days": 8,
+      "reserved_days": 0,
+      "available_days": 8
+    },
+    {
+      "employee_id": "E1003",
+      "year": 2027,
+      "leave_type": "CL",
+      "remaining_days": 5,
+      "reserved_days": 0,
+      "available_days": 5
+    },
+    {
+      "employee_id": "E1004",
+      "year": 2027,
+      "leave_type": "EL",
+      "remaining_days": 2,
+      "reserved_days": 0,
+      "available_days": 2
+    },
+    {
+      "employee_id": "E1004",
+      "year": 2027,
+      "leave_type": "SL",
+      "remaining_days": 8,
+      "reserved_days": 0,
+      "available_days": 8
+    },
+    {
+      "employee_id": "E1004",
+      "year": 2027,
+      "leave_type": "CL",
+      "remaining_days": 6,
+      "reserved_days": 0,
+      "available_days": 6
+    },
+    {
+      "employee_id": "E1005",
+      "year": 2027,
+      "leave_type": "EL",
+      "remaining_days": 10,
+      "reserved_days": 0,
+      "available_days": 10
+    },
+    {
+      "employee_id": "E1005",
+      "year": 2027,
+      "leave_type": "SL",
+      "remaining_days": 8,
+      "reserved_days": 0,
+      "available_days": 8
+    },
+    {
+      "employee_id": "E1005",
+      "year": 2027,
+      "leave_type": "CL",
+      "remaining_days": 6,
+      "reserved_days": 0,
+      "available_days": 6
+    },
+    {
+      "employee_id": "E1006",
+      "year": 2027,
+      "leave_type": "EL",
+      "remaining_days": 0,
+      "reserved_days": 0,
+      "available_days": 0
+    },
+    {
+      "employee_id": "E1006",
+      "year": 2027,
+      "leave_type": "SL",
+      "remaining_days": 0,
+      "reserved_days": 0,
+      "available_days": 0
+    },
+    {
+      "employee_id": "E1006",
+      "year": 2027,
+      "leave_type": "CL",
+      "remaining_days": 1,
+      "reserved_days": 0,
+      "available_days": 1
+    },
+    {
+      "employee_id": "E2001",
+      "year": 2027,
+      "leave_type": "EL",
+      "remaining_days": 7,
+      "reserved_days": 0,
+      "available_days": 7
+    },
+    {
+      "employee_id": "E2001",
+      "year": 2027,
+      "leave_type": "SL",
+      "remaining_days": 8,
+      "reserved_days": 0,
+      "available_days": 8
+    },
+    {
+      "employee_id": "E2001",
+      "year": 2027,
+      "leave_type": "CL",
+      "remaining_days": 6,
+      "reserved_days": 0,
+      "available_days": 6
+    },
+    {
+      "employee_id": "E2002",
+      "year": 2027,
+      "leave_type": "EL",
+      "remaining_days": 6,
+      "reserved_days": 0,
+      "available_days": 6
+    },
+    {
+      "employee_id": "E2002",
+      "year": 2027,
+      "leave_type": "SL",
+      "remaining_days": 8,
+      "reserved_days": 0,
+      "available_days": 8
+    },
+    {
+      "employee_id": "E2002",
+      "year": 2027,
+      "leave_type": "CL",
+      "remaining_days": 6,
+      "reserved_days": 0,
+      "available_days": 6
+    },
+    {
+      "employee_id": "E2003",
+      "year": 2027,
+      "leave_type": "EL",
+      "remaining_days": 5,
+      "reserved_days": 0,
+      "available_days": 5
+    },
+    {
+      "employee_id": "E2003",
+      "year": 2027,
+      "leave_type": "SL",
+      "remaining_days": 8,
+      "reserved_days": 0,
+      "available_days": 8
+    },
+    {
+      "employee_id": "E2003",
+      "year": 2027,
+      "leave_type": "CL",
+      "remaining_days": 6,
+      "reserved_days": 0,
+      "available_days": 6
+    },
+    {
+      "employee_id": "FIN-ALT01",
+      "year": 2027,
+      "leave_type": "EL",
+      "remaining_days": 4,
+      "reserved_days": 0,
+      "available_days": 4
+    },
+    {
+      "employee_id": "FIN-ALT01",
+      "year": 2027,
+      "leave_type": "SL",
+      "remaining_days": 8,
+      "reserved_days": 0,
+      "available_days": 8
+    },
+    {
+      "employee_id": "FIN-ALT01",
+      "year": 2027,
+      "leave_type": "CL",
+      "remaining_days": 6,
+      "reserved_days": 0,
+      "available_days": 6
+    }
+  ],
+  "requests": [
+    {
+      "request_id": "LV-27001",
+      "employee_id": "E1001",
+      "category": "leave",
+      "leave_type": "EL",
+      "start_date": "2027-01-20",
+      "end_date": "2027-01-21",
+      "working_days": 2,
+      "status": "pending",
+      "approver_ids": [
+        "E2001"
+      ],
+      "submitted_on": "2027-01-07"
+    },
+    {
+      "request_id": "LV-27002",
+      "employee_id": "E1003",
+      "category": "leave",
+      "leave_type": "CL",
+      "start_date": "2027-01-06",
+      "end_date": "2027-01-06",
+      "working_days": 1,
+      "status": "approved",
+      "approver_ids": [
+        "E2002"
+      ],
+      "submitted_on": "2027-01-04"
+    },
+    {
+      "request_id": "LV-27003",
+      "employee_id": "E1004",
+      "category": "leave",
+      "leave_type": "EL",
+      "start_date": "2027-01-19",
+      "end_date": "2027-01-19",
+      "working_days": 1,
+      "status": "rejected",
+      "approver_ids": [
+        "E2001"
+      ],
+      "reason": "Coverage unavailable",
+      "submitted_on": "2027-01-05"
+    },
+    {
+      "request_id": "WF-27001",
+      "employee_id": "E1001",
+      "category": "wfh",
+      "start_date": "2027-01-11",
+      "end_date": "2027-01-11",
+      "status": "approved",
+      "approver_ids": [
+        "E2001"
+      ],
+      "submitted_on": "2027-01-07"
+    },
+    {
+      "request_id": "WF-27002",
+      "employee_id": "E1001",
+      "category": "wfh",
+      "start_date": "2027-01-13",
+      "end_date": "2027-01-13",
+      "status": "approved",
+      "approver_ids": [
+        "E2001"
+      ],
+      "submitted_on": "2027-01-07"
+    },
+    {
+      "request_id": "TR-27001",
+      "employee_id": "E1005",
+      "category": "travel",
+      "destination": "Visakhapatnam",
+      "start_date": "2027-01-21",
+      "end_date": "2027-01-22",
+      "estimated_cost_inr": 14000,
+      "status": "partially_approved",
+      "approver_ids": [
+        "E2003",
+        "FIN-ALT01"
+      ],
+      "approved_stages": [
+        "manager"
+      ],
+      "pending_stage": "finance",
+      "submitted_on": "2027-01-07"
+    }
+  ],
+  "learning_allowances": [
+    {
+      "employee_id": "E1001",
+      "year": 2027,
+      "limit_inr": 12000,
+      "used_inr": 9000,
+      "available_inr": 3000
+    },
+    {
+      "employee_id": "E1005",
+      "year": 2027,
+      "limit_inr": 12000,
+      "used_inr": 0,
+      "available_inr": 12000
+    }
+  ],
+  "expense_claims": [
+    {
+      "claim_id": "EXP-26001",
+      "employee_id": "E1005",
+      "category": "travel",
+      "amount_inr": 5300,
+      "status": "approved",
+      "finance_approved_on": "2026-12-30",
+      "payment_status": "unpaid"
+    }
+  ]
+}
