@@ -15,6 +15,7 @@ class ChatResponse(BaseModel):
     sources: List[str] = []
     tool_used: Optional[str] = None
     tool_result: Any = None
+    pending_confirmation: Any = None
     verification: str = ""
     thread_id: str
 
@@ -122,3 +123,45 @@ class UpdateTaskRequest(BaseModel):
     title: Optional[str] = None
     description: Optional[str] = None
     assignee_id: Optional[str] = None
+
+
+class LeaveApplyRequest(BaseModel):
+    leave_type: str = Field(..., min_length=1, max_length=32)
+    start_date: str
+    end_date: Optional[str] = None
+    working_days: Optional[float] = Field(None, gt=0)
+    reason: str = ""
+    confirmed: bool = False
+    confirmation_id: Optional[str] = None
+
+
+class LeaveApproveRequest(BaseModel):
+    remarks: str = ""
+    expected_stage: Optional[str] = None
+    confirmed: bool = False
+    confirmation_id: Optional[str] = None
+
+
+class LeaveRejectRequest(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=500)
+    expected_stage: Optional[str] = None
+    confirmed: bool = False
+    confirmation_id: Optional[str] = None
+
+
+class LeaveDecisionPreviewRequest(BaseModel):
+    request_id: str = Field(..., min_length=1, max_length=32)
+    action: str = Field(..., pattern="^(approve_leave|reject_leave)$")
+    remarks: str = ""
+
+
+class LeaveCancelPreviewRequest(BaseModel):
+    request_id: str = Field(..., min_length=1, max_length=32)
+    reason: str = ""
+
+
+class LeaveCancelRequest(BaseModel):
+    reason: str = ""
+    expected_mode: Optional[str] = None
+    confirmed: bool = False
+    confirmation_id: Optional[str] = None

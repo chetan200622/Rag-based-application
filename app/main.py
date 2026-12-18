@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api.routes_auth import router as auth_router
 from app.api.routes_chat import router as chat_router
 from app.api.routes_ingest import router as ingest_router
+from app.api.routes_leaves import router as leaves_router
 from app.api.routes_notifications import router as notifications_router
 from app.api.routes_tasks import router as tasks_router
 from app.api.routes_threads import router as threads_router
@@ -66,7 +67,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for router in (auth_router, users_router, tasks_router, notifications_router, chat_router, threads_router, ingest_router):
+
+@app.middleware("http")
+async def _no_cache_static(request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+for router in (auth_router, users_router, tasks_router, leaves_router, notifications_router, chat_router, threads_router, ingest_router):
     app.include_router(router, prefix="/api/v1")
 
 

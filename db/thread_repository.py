@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy import delete, func, select, update
 
-from db.models import Message, Thread
+from db.models import Message, PendingActionConfirmation, Thread
 from db.session import get_session
 
 
@@ -106,6 +106,9 @@ async def delete_thread(thread_id: str, user_id: str) -> None:
     if not await owns_thread(thread_id, user_id):
         return
     async with get_session() as session:
+        await session.execute(
+            delete(PendingActionConfirmation).where(PendingActionConfirmation.thread_id == thread_id)
+        )
         await session.execute(delete(Message).where(Message.thread_id == thread_id))
         await session.execute(delete(Thread).where(Thread.id == thread_id))
 

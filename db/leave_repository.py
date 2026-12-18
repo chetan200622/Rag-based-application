@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.leave_policy import compute_initial_leave_entitlements
 from core.timeutil import reference_today
 from db.models import (
+    AuditLog,
     EMPLOYMENT_STATUSES,
     EMPLOYMENT_TYPES,
     LEAVE_REQUEST_STATUSES,
@@ -26,7 +27,13 @@ from db.models import (
     User,
 )
 from db.session import get_session
-from db.user_repository import derive_probation_status, resolve_user, user_brief
+from db.user_repository import (
+    _audit_val,
+    derive_probation_status,
+    is_initial_hr_admin,
+    resolve_user,
+    user_brief,
+)
 
 _LEAVE_TYPE_ALIASES = {
     "el": "EL",
@@ -114,7 +121,14 @@ def serialize_leave_request(
         "working_days": float(r.working_days),
         "reason": r.reason or "",
         "status": r.status,
+        "requires_hr_approval": bool(getattr(r, "requires_hr_approval", False)),
+        "approval_stage": getattr(r, "approval_stage", "pending_manager"),
+        "manager_decision": getattr(r, "manager_decision", None),
+        "manager_decided_by": getattr(r, "manager_decided_by", None),
         "manager_remarks": r.manager_remarks,
+        "hr_decision": getattr(r, "hr_decision", None),
+        "hr_decided_by": getattr(r, "hr_decided_by", None),
+        "hr_remarks": getattr(r, "hr_remarks", None),
         "submitted_date": r.submitted_date.isoformat() if r.submitted_date else None,
         "created_at": r.created_at.isoformat() if r.created_at else None,
         "updated_at": r.updated_at.isoformat() if r.updated_at else None,
@@ -774,9 +788,59 @@ async def onboard_employee(
         raise LeaveError(f"probation_status must be one of {PROBATION_STATUSES}")
 
     async with get_session() as session:
-        user = await session.get(User, target_user_id)
+        peek = (
+            await session.execute(select(User.role).where(User.id == target_user_id))
+        ).first()
+        if not peek:
+            raise LeaveError("Employee account not found.")
+        if peek[0] == "hr" and employment_status == "inactive":
+            await session.execute(
+                select(User.id)
+                .where(User.role == "hr", User.is_active.is_(True))
+                .order_by(User.id)
+                .with_for_update()
+            )
+        res = await session.execute(
+            select(User).where(User.id == target_user_id).with_for_update()
+        )
+        user = res.scalar_one_or_none()
         if not user:
             raise LeaveError("Employee account not found.")
+
+        if employment_status == "inactive":
+            if user.id == actor.id:
+                raise LeaveError("You can't deactivate your own account.")
+            if is_initial_hr_admin(user):
+                raise LeaveError("The initial HR Admin account cannot be deactivated.")
+            if user.role == "hr":
+                if not is_initial_hr_admin(actor):
+                    raise LeaveError(
+                        "Unauthorized: only the initial HR Admin can deactivate another HR account."
+                    )
+                hr_ids = (
+                    await session.execute(
+                        select(User.id)
+                        .where(User.role == "hr", User.is_active.is_(True))
+                        .order_by(User.id)
+                        .with_for_update()
+                    )
+                ).scalars().all()
+                if not [uid for uid in hr_ids if uid != user.id]:
+                    raise LeaveError("Cannot deactivate the last active HR Admin.")
+
+        tracked = (
+            "joining_date",
+            "employment_type",
+            "employment_status",
+            "probation_status",
+            "manager_id",
+            "department",
+            "job_title",
+            "office",
+            "remote_compatible",
+            "is_active",
+        )
+        before_vals = {f: getattr(user, f) for f in tracked}
 
         if manager_id is not None:
             mgr_eid = manager_id.strip() if manager_id else None
@@ -794,6 +858,8 @@ async def onboard_employee(
         user.employment_type = employment_type
         user.employment_status = employment_status
         user.probation_status = resolved_prob
+        if employment_status == "inactive":
+            user.is_active = False
         if department is not None and department.strip():
             user.department = department.strip()
         if job_title is not None:
@@ -811,6 +877,25 @@ async def onboard_employee(
             as_of=as_of,
             custom_balances=custom_balances,
         )
+        changes: Dict[str, Dict[str, Any]] = {}
+        for f in tracked:
+            old_v = before_vals[f]
+            new_v = getattr(user, f)
+            if old_v != new_v:
+                changes[f] = {"before": _audit_val(old_v), "after": _audit_val(new_v)}
+        changes["initialized_leave_types"] = {
+            "before": None,
+            "after": [b.leave_type for b in balances],
+        }
+        session.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                target_user_id=user.id,
+                action="user_onboarded",
+                changes=changes,
+            )
+        )
+        await session.flush()
         return {
             "employee_id": user.employee_id,
             "user_id": user.id,

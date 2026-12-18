@@ -6,7 +6,13 @@ from mcp_server.server import WRITE_TOOLS
 
 
 def route_decision(state: State) -> str:
-    """First fork after classify_query: decides which of the 4 sub-graphs to enter."""
+    """First fork after classify_query: decides which sub-graph to enter."""
+    qt = state.get("query_type")
+    if qt == "leave_action_needed":
+        return "leave_action_path"
+    if qt == "eligibility_needed":
+        return "eligibility_path"
+
     need_retrieval = state.get("need_retrieval", False)
     need_tools = state.get("need_tools", False)
 
@@ -21,15 +27,13 @@ def route_decision(state: State) -> str:
 
 def route_after_relevance(state: State) -> str:
     """CRAG-style fork: if no relevant docs were found (and we still have
-    retries left), fall back to query rewrite + web search."""
+    retries left), fall back to internal query rewrite + retrieve."""
     relevant_docs = state.get("relevant_docs", [])
     retry_count = state.get("retry_count", 0)
 
     if relevant_docs:
         return "valid"
     if retry_count >= settings.max_verification_retries:
-        # out of retries: proceed anyway with whatever we have so the graph
-        # always terminates instead of looping forever.
         return "valid"
     return "invalid"
 
@@ -38,19 +42,27 @@ def verify_answer_function(state: State) -> str:
     """Self-RAG verification fork: accept the answer, or loop back to
     rewrite/retry if the LLM says the answer isn't grounded in context."""
     if state.get("tool_used") in WRITE_TOOLS:
-        # Assigning/updating a task is an action, not a claim about documents:
-        # there is nothing to ground it against, and it must never be retried.
+        return "verified"
+    if state.get("eligibility_result"):
         return "verified"
     if state.get("final_context") and state.get("tool_used") and not state.get("need_retrieval"):
-        # Pure MCP tool turns must never fall back into RAG rewrite/retrieval.
         return "verified"
+
     verification = state.get("verification", "").lower()
     retry_count = state.get("retry_count", 0)
 
-    if verification == "unavailable":
+    if verification in (
+        "unavailable",
+        "tool_grounded",
+        "eligibility_grounded",
+        "action_grounded",
+        "confirmation_pending",
+        "action_cancelled",
+        "action_denied",
+    ):
         return "verified"
     if "yes" in verification:
         return "verified"
     if retry_count >= settings.max_verification_retries:
-        return "verified"  # avoid infinite loops; ship the best-effort answer
+        return "verified"
     return "not_verified"

@@ -2,11 +2,17 @@
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.api.schemas import CreateUserRequest, OnboardEmployeeRequest, UpdateUserRequest
-from app.security import get_current_user, hash_password, require_roles, user_public
+from app.security import get_current_user, hash_password, is_initial_hr_admin, require_roles, user_public
 from core.timeutil import parse_date
 from db.leave_repository import LeaveError, onboard_employee
 from db.models import User
-from db.user_repository import create_user, derive_probation_status, list_users, update_user
+from db.user_repository import (
+    create_user,
+    derive_probation_status,
+    get_user_by_id,
+    list_users,
+    update_user,
+)
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -37,7 +43,9 @@ async def directory(user: User = Depends(get_current_user)) -> list:
 
 
 @router.post("")
-async def add_user(payload: CreateUserRequest, _: User = Depends(require_roles("hr"))) -> dict:
+async def add_user(payload: CreateUserRequest, me: User = Depends(require_roles("hr"))) -> dict:
+    if payload.role == "hr" and not is_initial_hr_admin(me):
+        raise HTTPException(403, "Only the initial HR Admin can create additional HR accounts.")
     try:
         jdate = parse_date(payload.joining_date)
         u = await create_user(
@@ -54,6 +62,7 @@ async def add_user(payload: CreateUserRequest, _: User = Depends(require_roles("
             probation_status=derive_probation_status(payload.employment_type, payload.employment_status),
             joining_date=jdate,
             remote_compatible=payload.remote_compatible,
+            actor_user_id=me.id,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc))
@@ -62,8 +71,40 @@ async def add_user(payload: CreateUserRequest, _: User = Depends(require_roles("
 
 @router.patch("/{user_id}")
 async def edit_user(user_id: str, payload: UpdateUserRequest, me: User = Depends(require_roles("hr"))) -> dict:
-    if user_id == me.id and (payload.role not in (None, "hr") or payload.is_active is False):
+    target = await get_user_by_id(user_id)
+    if not target:
+        raise HTTPException(404, "User not found")
+
+    if user_id == me.id and (
+        payload.role not in (None, "hr")
+        or payload.is_active is False
+        or payload.employment_status == "inactive"
+    ):
         raise HTTPException(400, "You can't demote or deactivate your own account.")
+
+    if is_initial_hr_admin(target) and (
+        payload.role not in (None, "hr")
+        or payload.is_active is False
+        or payload.employment_status == "inactive"
+    ):
+        raise HTTPException(403, "The initial HR Admin account cannot be demoted or deactivated.")
+
+    if not is_initial_hr_admin(me):
+        if payload.role == "hr" and target.role != "hr":
+            raise HTTPException(403, "Only the initial HR Admin can promote users to the HR role.")
+        if target.role == "hr" and target.id != me.id:
+            modifies_role = payload.role is not None and payload.role != "hr"
+            modifies_active = (
+                payload.is_active is False
+                or payload.employment_status == "inactive"
+                or (payload.is_active is True and not target.is_active)
+            )
+            if modifies_role or modifies_active:
+                raise HTTPException(
+                    403,
+                    "Only the initial HR Admin can modify another HR account's role or activation status.",
+                )
+
     data = payload.model_dump(exclude_none=True)
     if "joining_date" in data:
         try:
@@ -71,7 +112,7 @@ async def edit_user(user_id: str, payload: UpdateUserRequest, me: User = Depends
         except ValueError as exc:
             raise HTTPException(400, str(exc))
     try:
-        u = await update_user(user_id, **data)
+        u = await update_user(user_id, actor_user_id=me.id, **data)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     if not u:
@@ -111,4 +152,6 @@ async def onboard_user(
             custom_balances=custom,
         )
     except (LeaveError, ValueError) as exc:
-        raise HTTPException(400, str(exc))
+        msg = str(exc)
+        code = 403 if ("Unauthorized" in msg or "initial HR Admin" in msg) else 400
+        raise HTTPException(code, msg)

@@ -1,128 +1,218 @@
-// App shell: hash router, header/footer, scroll effects, notification bell.
+// IntelliHR application shell: auth/workspace toggle, role-based sidebar, topbar, notifications.
 import { api, session, setUnauthorizedHandler } from "./api.js";
+import { logoMark } from "./art.js?v=taskora";
 import { app } from "./state.js";
-import { logoMark } from "./art.js";
-import { $, $$, h, icon, avatar, toast, timeAgo, cap } from "./ui.js";
+import { $, $$, avatar, cap, h, icon, timeAgo, toast } from "./ui.js";
 
 const VIEWS = {
-  home: () => import("./home.js"),
-  login: () => import("./auth.js"),
-  chat: () => import("./chat.js"),
-  tasks: () => import("./tasks.js"),
-  knowledge: () => import("./knowledge.js"),
-  team: () => import("./team.js"),
+  landing: { loader: () => import("./landing.js"), title: "IntelliHR", sub: "" },
+  login: { loader: () => import("./auth.js"), title: "Sign in", sub: "" },
+  dashboard: { loader: () => import("./dashboard.js"), title: "Dashboard", sub: "Overview of your leave, approvals, and quick AI actions" },
+  chat: { loader: () => import("./chat.js"), title: "AI Assistant", sub: "Policy RAG, live employee MCP records, eligibility & leave workflows" },
+  leaves: { loader: () => import("./leaves.js"), title: "My Leaves", sub: "Balances, eligibility-checked applications, and history" },
+  "team-approvals": { loader: () => import("./team_approvals.js"), title: "Team & Approvals", sub: "Direct reports and leave requests awaiting decision", roles: ["manager", "hr"] },
+  employees: { loader: () => import("./employees.js"), title: "Employee Management", sub: "Onboarding, reporting managers, leave records & roles", roles: ["hr"] },
+  knowledge: { loader: () => import("./knowledge.js"), title: "Knowledge Base", sub: "Published Asterbridge HR policy documents", roles: ["hr", "manager", "employee"] },
+  notifications: { loader: () => import("./notifications.js"), title: "Notifications", sub: "Leave submissions, approvals, and reminders" },
+  profile: { loader: () => import("./profile.js"), title: "My Profile", sub: "Employment details and reporting structure" },
+  tasks: { loader: () => import("./tasks.js"), title: "Tasks", sub: "Secondary workplace task board" },
 };
-const PROTECTED = new Set(["chat", "tasks", "knowledge", "team"]);
-const roleLabel = (r) => (r === "hr" ? "HR" : cap(r));
-const brandHtml = (id) => `${logoMark(id)}<span>Enterprise <b>Copilot</b></span>`;
+
+const roleLabel = (r) => (r === "hr" ? "HR Admin" : cap(r || "employee"));
+
+function navItemsForRole(role) {
+  const core = [
+    { route: "dashboard", label: "Dashboard", ic: "dashboard" },
+    { route: "chat", label: "AI Assistant", ic: "chat" },
+    { route: "leaves", label: "My Leaves", ic: "calendar" },
+  ];
+  const ops = [];
+  if (role === "manager" || role === "hr") {
+    ops.push({ route: "team-approvals", label: "Team & Approvals", ic: "users" });
+  }
+  if (role === "hr") {
+    ops.push({ route: "employees", label: "Employee Management", ic: "briefcase" });
+    ops.push({ route: "knowledge", label: "Knowledge Base", ic: "book" });
+  }
+  const personal = [
+    { route: "notifications", label: "Notifications", ic: "bell", badge: () => unread },
+    { route: "profile", label: "My Profile", ic: "user" },
+    { route: "tasks", label: "Tasks", ic: "list", section: "Secondary" },
+  ];
+  return { core, ops, personal };
+}
 
 let cleanup = null;
-let pendingScroll = null;
 let pollTimer = null;
 let seenNotifIds = null;
 let unread = 0;
 let notifItems = [];
+let headerDirty = false;
 
-// ---------------------------------------------------------------- routing
 function parseHash() {
   const raw = location.hash.replace(/^#\/?/, "");
   const [path, query = ""] = raw.split("?");
-  return { name: path || "home", params: new URLSearchParams(query) };
+  return { name: path || "", params: new URLSearchParams(query) };
 }
 
-async function route() {
-  const { name, params } = parseHash();
-  let view = VIEWS[name] ? name : "home";
-  if (PROTECTED.has(view) && !app.user) { app.navigate(`#/login?next=${view}`); return; }
-  if (view === "team" && !app.isStaff()) { toast("Not available", "The Team page is for HR and managers.", "error"); app.navigate("#/chat"); return; }
-  if (view === "login" && app.user) { app.navigate("#/chat"); return; }
-
-  if (cleanup) { try { cleanup(); } catch {} cleanup = null; }
-  const root = $("#view");
-  root.replaceChildren(h("div", { class: "loading" }, h("div", { class: "spinner blue" })));
-  const mod = await VIEWS[view]();
-  root.replaceChildren();
-  cleanup = (await mod.mount(root, params)) || null;
-
-  document.body.dataset.view = view;
-  closeMobileNav();
-  highlightNav(view);
-  if (pendingScroll) { const id = pendingScroll; pendingScroll = null; requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" })); }
-  else window.scrollTo({ top: 0 });
-  updateScrollUi();
+function setViewMode(mode) {
+  $("#landingRoot").hidden = mode !== "landing";
+  $("#authRoot").hidden = mode !== "auth";
+  $("#workspaceShell").hidden = mode !== "app";
 }
 
-function highlightNav(view) {
-  $$("#nav [data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === view));
-  $(".nav-dd-btn").classList.toggle("active", ["chat", "tasks", "knowledge", "team"].includes(view));
+function openMobileSb() {
+  $("#sidebar").classList.add("open");
+  $("#sbScrim").hidden = false;
+  $("#burgerBtn").setAttribute("aria-expanded", "true");
+}
+function closeMobileSb() {
+  $("#sidebar").classList.remove("open");
+  $("#sbScrim").hidden = true;
+  $("#burgerBtn").setAttribute("aria-expanded", "false");
 }
 
-// ----------------------------------------------------------------- header
-function renderHeader() {
-  $("#brand").innerHTML = brandHtml("hb");
-  $("#burger").innerHTML = icon("menu");
-  $$("#nav [data-roles]").forEach((a) => a.classList.toggle("hidden-role", !app.isStaff()));
+function renderSidebar(activeRoute) {
+  $("#sbBrand").innerHTML = `${logoMark("sb")}<span>Intelli<b>HR</b></span>`;
+  $("#sbClose").innerHTML = icon("x");
+  const nav = $("#sbNav");
+  nav.replaceChildren();
+  const { core, ops, personal } = navItemsForRole(app.user?.role);
 
-  const box = $("#headerActions");
-  box.replaceChildren();
-  if (app.user) {
-    const bellBtn = h("button", { class: "icon-btn", type: "button", "aria-label": "Notifications", "aria-haspopup": "true", html: icon("bell") });
-    if (unread) bellBtn.append(h("span", { class: "dot" }, unread > 9 ? "9+" : String(unread)));
-    const bellWrap = h("div", { style: "position:relative" }, bellBtn);
-    bellBtn.addEventListener("click", (e) => { e.stopPropagation(); togglePopover(bellWrap, notifPanel); });
+  const addLink = (it) => {
+    const bVal = typeof it.badge === "function" ? it.badge() : 0;
+    const link = h("a", {
+      class: `sb-link${activeRoute === it.route ? " active" : ""}`,
+      href: `#/${it.route}`,
+      onclick: () => closeMobileSb(),
+    },
+      h("span", { html: icon(it.ic) }),
+      h("span", null, it.label),
+      bVal > 0 ? h("span", { class: "sb-badge" }, bVal > 9 ? "9+" : String(bVal)) : null,
+    );
+    nav.append(link);
+  };
 
-    const chipBtn = h("button", { class: "user-chip", type: "button", "aria-haspopup": "true" },
-      avatar(app.user.name, 38), h("span", { class: "who" }, h("b", null, app.user.name), h("small", null, `${roleLabel(app.user.role)} · ${app.user.department}`)));
-    const chipWrap = h("div", { style: "position:relative" }, chipBtn);
-    chipBtn.addEventListener("click", (e) => { e.stopPropagation(); togglePopover(chipWrap, userMenu); });
-
-    box.append(bellWrap, chipWrap, h("button", { class: "btn btn-primary hide-m", type: "button", onclick: () => app.navigate("#/chat"), html: icon("chat") + " Open Chatbot" }));
-  } else {
-    box.append(
-      h("button", { class: "link-strong hide-m", type: "button", onclick: () => app.navigate("#/login") }, "Sign in"),
-      h("button", { class: "btn btn-primary", type: "button", onclick: () => app.navigate("#/chat"), html: icon("chat") + " Open Chatbot" }));
+  core.forEach(addLink);
+  if (ops.length) {
+    nav.append(h("div", { class: "sb-section" }, app.user?.role === "hr" ? "HR & Operations" : "Manager Operations"));
+    ops.forEach(addLink);
   }
-  $$("#siteFooter .staff-only").forEach((a) => (a.parentElement.hidden = !app.isStaff()));
+  nav.append(h("div", { class: "sb-section" }, "Account"));
+  personal.filter((p) => !p.section).forEach(addLink);
+  nav.append(h("div", { class: "sb-section" }, "Tools"));
+  personal.filter((p) => p.section === "Secondary").forEach(addLink);
+
+  const u = app.user;
+  $("#sbFoot").replaceChildren(
+    h("div", { class: "sb-user" },
+      avatar(u.name, 34),
+      h("div", { class: "sb-user-meta" },
+        h("b", null, u.name),
+        h("small", null, `${u.employee_id} · ${roleLabel(u.role)}`),
+      ),
+    ),
+    h("button", {
+      class: "btn btn-ghost btn-sm",
+      style: "background:#2b2825;color:#efeaeb;border-color:#3d3934;width:100%",
+      type: "button",
+      onclick: logout,
+      html: icon("logout") + " Sign out",
+    }),
+  );
 }
 
-let headerDirty = false;
-function closePopovers() { $$(".popover").forEach((p) => p.remove()); if (headerDirty) { headerDirty = false; renderHeader(); } }
-function togglePopover(anchor, build) {
-  const had = anchor.querySelector(".popover");
-  closePopovers();
-  if (!had) anchor.append(build());
+function notifDestination(n) {
+  const k = (n.kind || "").toLowerCase();
+  if (k.includes("task") || n.task_id) return "#/tasks" + (n.task_id ? `?focus=${n.task_id}` : "");
+  if (k === "leave_submitted" || k === "leave_stage_hr" || k === "leave_cancel_requested") return "#/team-approvals";
+  if (k.startsWith("leave_")) return "#/leaves";
+  return "#/notifications";
+}
+
+function notifPopover() {
+  const list = h("div", { class: "popover-list" });
+  if (!notifItems.length) {
+    list.append(h("div", { class: "empty-state", style: "padding:24px" }, "No notifications yet."));
+  } else {
+    for (const n of notifItems.slice(0, 12)) {
+      list.append(h("button", {
+        class: `notif-row${n.is_read ? "" : " unread"}`,
+        type: "button",
+        onclick: async () => {
+          closePopovers();
+          if (!n.is_read) api.readOne(n.id).catch(() => {});
+          app.navigate(notifDestination(n));
+          pollNotifications(true);
+        },
+      },
+        h("span", { class: "ico", html: icon(n.kind?.startsWith("leave_") ? "calendar" : "bell") }),
+        h("span", { style: "min-width:0;flex:1" },
+          h("b", { style: "display:block;font-size:13px;color:var(--ink)" }, n.title),
+          n.body ? h("p", { style: "font-size:12.5px;color:var(--muted);margin-top:2px" }, n.body) : null,
+          h("small", { class: "muted" }, timeAgo(n.created_at)),
+        ),
+      ));
+    }
+  }
+  return h("div", { class: "popover" },
+    h("div", { class: "popover-head" },
+      h("b", null, "Notifications"),
+      unread ? h("button", { type: "button", onclick: async () => { await api.readAll(); pollNotifications(true); closePopovers(); } }, "Mark all read") : null,
+    ),
+    list,
+    h("div", { style: "padding:8px 14px;border-top:1px solid var(--line);text-align:center" },
+      h("button", { type: "button", class: "btn btn-ghost btn-sm", style: "width:100%", onclick: () => { closePopovers(); app.navigate("#/notifications"); } }, "View all notifications"),
+    ),
+  );
+}
+
+function closePopovers() {
+  $$(".popover").forEach((p) => p.remove());
+  if (headerDirty && app.user) { headerDirty = false; renderHeader(); }
 }
 document.addEventListener("click", (e) => { if (!e.target.closest(".popover")) closePopovers(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePopovers(); });
 
-function userMenu() {
-  return h("div", { class: "popover", style: "width:280px" },
-    h("div", { class: "menu-head" }, h("b", null, app.user.name), h("small", null, `${roleLabel(app.user.role)} · ${app.user.email || app.user.employee_id}`)),
-    h("div", { class: "menu-list" },
-      h("button", { type: "button", onclick: () => { closePopovers(); app.navigate("#/tasks"); }, html: icon("list") + " My tasks" }),
-      h("button", { type: "button", onclick: () => { closePopovers(); app.navigate("#/chat"); }, html: icon("chat") + " Chatbot" }),
-      h("button", { type: "button", onclick: logout, html: icon("logout") + " Sign out" })));
+function renderHeader(activeRoute = parseHash().name || "dashboard") {
+  if (!app.user) return;
+  $("#burgerBtn").innerHTML = icon("menu");
+  renderSidebar(activeRoute);
+
+  const actions = $("#topbarActions");
+  actions.replaceChildren();
+
+  const bellBtn = h("button", {
+    class: "icon-btn", type: "button", "aria-label": "Notifications", "aria-haspopup": "true",
+    html: icon("bell"),
+  });
+  if (unread > 0) bellBtn.append(h("span", { class: "dot" }, unread > 9 ? "9+" : String(unread)));
+  const bellWrap = h("div", { style: "position:relative" }, bellBtn);
+  bellBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const had = bellWrap.querySelector(".popover");
+    closePopovers();
+    if (!had) bellWrap.append(notifPopover());
+  });
+
+  const u = app.user;
+  const userPill = h("a", { class: "user-pill hide-sm", href: "#/profile", title: "View profile" },
+    avatar(u.name, 30),
+    h("span", { class: "who" }, h("b", null, u.name), h("small", null, `${roleLabel(u.role)} · ${u.department}`)),
+  );
+  const aiBtn = h("button", {
+    class: "btn btn-primary btn-sm hide-sm", type: "button",
+    onclick: () => app.navigate("#/chat"),
+    html: icon("chat") + " AI Assistant",
+  });
+  actions.append(aiBtn, bellWrap, userPill);
 }
 
-const KIND_ICON = { task_assigned: "list", task_updated: "edit", task_done: "check", reminder: "clock" };
-function notifPanel() {
-  const list = h("div", { class: "popover-list" });
-  if (!notifItems.length) list.append(h("div", { class: "popover-empty" }, "You’re all caught up."));
-  for (const n of notifItems) {
-    list.append(h("button", { class: `notif ${n.kind}${n.is_read ? "" : " unread"}`, type: "button", onclick: async () => {
-      closePopovers();
-      if (!n.is_read) { api.readOne(n.id).catch(() => {}); }
-      app.navigate("#/tasks" + (n.task_id ? `?focus=${n.task_id}` : ""));
-      pollNotifications(true);
-    } },
-      h("span", { class: "ico", html: icon(KIND_ICON[n.kind] || "bell") }),
-      h("span", null, h("b", null, n.title), n.body ? h("p", null, n.body) : null, h("time", null, timeAgo(n.created_at)))));
-  }
-  return h("div", { class: "popover" },
-    h("div", { class: "popover-head" }, h("h4", null, "Notifications"),
-      unread ? h("button", { type: "button", onclick: async () => { await api.readAll(); pollNotifications(true); closePopovers(); } }, "Mark all read") : null),
-    list);
-}
+app.setPageHeading = (title, sub = "") => {
+  $("#pageTitle").textContent = title;
+  $("#pageSub").textContent = sub;
+};
+app.refreshHeader = () => renderHeader();
 
 async function pollNotifications(silent = false) {
   if (!app.user) return;
@@ -130,106 +220,128 @@ async function pollNotifications(silent = false) {
     const data = await api.notifications();
     const fresh = seenNotifIds ? data.items.filter((n) => !seenNotifIds.has(n.id) && !n.is_read) : [];
     seenNotifIds = new Set(data.items.map((n) => n.id));
-    if (!silent) fresh.slice(0, 3).forEach((n) => toast(n.title, n.body.split("\n")[0], n.kind === "reminder" ? "error" : "info"));
-    if (fresh.length) document.dispatchEvent(new CustomEvent("kc:notifications", { detail: fresh }));
-    if (data.unread !== unread || data.items.length !== notifItems.length || fresh.length) { unread = data.unread; notifItems = data.items; if ($(".popover")) headerDirty = true; else renderHeader(); }
-    else { notifItems = data.items; }
-  } catch { /* offline or logged out */ }
+    if (!silent) fresh.slice(0, 3).forEach((n) => toast(n.title, (n.body || "").split("\n")[0], "info"));
+    if (fresh.length) document.dispatchEvent(new CustomEvent("ihr:notifications", { detail: fresh }));
+    const changed = data.unread !== unread || data.items.length !== notifItems.length || fresh.length > 0;
+    unread = data.unread;
+    notifItems = data.items;
+    if (changed) {
+      if ($(".popover")) headerDirty = true;
+      else renderHeader();
+    }
+  } catch {}
 }
-app.refreshNotifications = () => { seenNotifIds = null; unread = 0; notifItems = []; clearInterval(pollTimer); if (app.user) { pollNotifications(true); pollTimer = setInterval(() => !document.hidden && pollNotifications(), 8000); } };
+
+app.refreshNotifications = () => {
+  seenNotifIds = null;
+  unread = 0;
+  notifItems = [];
+  clearInterval(pollTimer);
+  if (app.user) {
+    pollNotifications(true);
+    pollTimer = setInterval(() => !document.hidden && pollNotifications(), 10000);
+  }
+};
 
 function logout() {
   closePopovers();
-  session.set(null); app.user = null; unread = 0; notifItems = []; seenNotifIds = null; clearInterval(pollTimer);
-  renderHeader(); app.navigate("#/");
-}
-setUnauthorizedHandler(() => { if (app.user) { logout(); toast("Session expired", "Please sign in again.", "error"); } });
-app.refreshHeader = renderHeader;
-
-// ----------------------------------------------------------------- footer
-function renderFooter() {
-  const arrow = icon("arrowR");
-  $("#siteFooter").innerHTML = `
-    <div class="container">
-      <div class="footer-grid">
-        <div>
-          <a class="brand" href="#/">${brandHtml("fb")}</a>
-          <p class="tag">An AI teammate for your company: assign tasks, notify people, and answer questions from your own documents.</p>
-          <div class="socials">
-            <a href="https://github.com/ash-iiiiish" target="_blank" rel="noopener" aria-label="GitHub">${icon("github")}</a>
-          </div>
-        </div>
-        <div>
-          <h4>Navigation</h4>
-          <ul class="flinks">
-            <li><a href="#/" data-scroll="top">${arrow} Home</a></li>
-            <li><a href="#/" data-scroll="why">${arrow} Why Copilot</a></li>
-            <li><a href="#/" data-scroll="how">${arrow} How it works</a></li>
-            <li><a href="#/" data-scroll="faq">${arrow} FAQ</a></li>
-          </ul>
-        </div>
-        <div>
-          <h4>Workspace</h4>
-          <ul class="flinks">
-            <li><a href="#/chat">${arrow} Chatbot</a></li>
-            <li><a href="#/tasks">${arrow} Tasks</a></li>
-            <li><a href="#/knowledge">${arrow} Knowledge base</a></li>
-            <li><a href="#/team" data-roles="hr manager" class="staff-only">${arrow} Team</a></li>
-          </ul>
-        </div>
-        <div>
-          <h4>Under the hood</h4>
-          <ul class="stack">
-            <li>${icon("layers")}<span>LangGraph<small>Async routing, CRAG &amp; Self-RAG</small></span></li>
-            <li>${icon("wrench")}<span>MCP tools<small>Tasks, employees, policies</small></span></li>
-            <li>${icon("book")}<span>pgvector + FastAPI<small>Documents and history in Postgres</small></span></li>
-          </ul>
-        </div>
-      </div>
-      <div class="copyright">Copyright © ${new Date().getFullYear()} Enterprise Knowledge Copilot. All rights reserved.</div>
-    </div>`;
-  $$("#siteFooter .staff-only").forEach((a) => (a.parentElement.hidden = !app.isStaff()));
+  closeMobileSb();
+  session.set(null);
+  app.user = null;
+  app.profile = null;
+  app.manager = null;
+  unread = 0;
+  notifItems = [];
+  seenNotifIds = null;
+  clearInterval(pollTimer);
+  app.navigate("#/login");
 }
 
-// ----------------------------------------------------- global interactions
-function goHomeAndScroll(id) {
-  const { name } = parseHash();
-  if (name === "home") { document.getElementById(id)?.scrollIntoView({ behavior: "smooth" }); return; }
-  pendingScroll = id; app.navigate("#/");
-}
-document.addEventListener("click", (e) => {
-  const a = e.target.closest("[data-scroll]");
-  if (a) { e.preventDefault(); goHomeAndScroll(a.dataset.scroll); closeMobileNav(); }
+setUnauthorizedHandler(() => {
+  if (app.user) {
+    logout();
+    toast("Session expired", "Please sign in again.", "error");
+  }
 });
 
-function closeMobileNav() { $("#nav").classList.remove("open"); $("#burger").setAttribute("aria-expanded", "false"); }
-$("#burger").addEventListener("click", () => { const open = $("#nav").classList.toggle("open"); $("#burger").setAttribute("aria-expanded", String(open)); });
-const dd = $("#workspaceMenu");
-$(".nav-dd-btn", dd).addEventListener("click", (e) => { e.stopPropagation(); const open = dd.classList.toggle("open"); e.currentTarget.setAttribute("aria-expanded", String(open)); });
-document.addEventListener("click", (e) => { if (!e.target.closest("#workspaceMenu")) dd.classList.remove("open"); });
-$$("#workspaceMenu a").forEach((a) => a.addEventListener("click", () => dd.classList.remove("open")));
+async function route() {
+  const { name, params } = parseHash();
+  if (!app.user) {
+    if (name === "login") {
+      setViewMode("auth");
+      if (cleanup) { try { cleanup(); } catch {} cleanup = null; }
+      const mod = await VIEWS.login.loader();
+      cleanup = (await mod.mount($("#authRoot"), params)) || null;
+      return;
+    }
+    if (!name || name === "landing" || name === "home" || name === "welcome") {
+      setViewMode("landing");
+      if (cleanup) { try { cleanup(); } catch {} cleanup = null; }
+      const mod = await VIEWS.landing.loader();
+      cleanup = (await mod.mount($("#landingRoot"), params)) || null;
+      window.scrollTo({ top: 0 });
+      return;
+    }
+    location.hash = `#/login?next=${encodeURIComponent(name)}`;
+    return;
+  }
 
-$("#toTop").innerHTML = `<span>${icon("arrowUp")}</span>`;
-$("#toTop").addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
-function updateScrollUi() {
-  const max = document.documentElement.scrollHeight - innerHeight;
-  $("#progress").style.width = (max > 0 ? (scrollY / max) * 100 : 0) + "%";
-  $("#siteHeader").classList.toggle("scrolled", scrollY > 8);
-  $("#toTop").classList.toggle("show", scrollY > 600);
+  if (name === "login") {
+    setViewMode("auth");
+    if (cleanup) { try { cleanup(); } catch {} cleanup = null; }
+    const mod = await VIEWS.login.loader();
+    cleanup = (await mod.mount($("#authRoot"), params)) || null;
+    return;
+  }
+
+  if (name === "landing") {
+    setViewMode("landing");
+    if (cleanup) { try { cleanup(); } catch {} cleanup = null; }
+    const mod = await VIEWS.landing.loader();
+    cleanup = (await mod.mount($("#landingRoot"), params)) || null;
+    window.scrollTo({ top: 0 });
+    return;
+  }
+
+  setViewMode("app");
+  let view = VIEWS[name] && name !== "login" ? name : "dashboard";
+  if (view === "team") view = "team-approvals";
+  const cfg = VIEWS[view];
+  if (cfg.roles && !cfg.roles.includes(app.user.role)) {
+    toast("Access restricted", "You do not have permission to open that section.", "error");
+    app.navigate("#/dashboard");
+    return;
+  }
+
+  app.setPageHeading(cfg.title, cfg.sub);
+  renderHeader(view);
+  closeMobileSb();
+
+  if (cleanup) { try { cleanup(); } catch {} cleanup = null; }
+  const root = $("#view");
+  root.replaceChildren(h("div", { class: "loading" }, h("div", { class: "spinner" })));
+  const mod = await cfg.loader();
+  root.replaceChildren();
+  cleanup = (await mod.mount(root, params)) || null;
+  window.scrollTo({ top: 0 });
 }
-addEventListener("scroll", updateScrollUi, { passive: true });
-addEventListener("resize", updateScrollUi);
+
+$("#burgerBtn").addEventListener("click", openMobileSb);
+$("#sbClose").addEventListener("click", closeMobileSb);
+$("#sbScrim").addEventListener("click", closeMobileSb);
 addEventListener("hashchange", route);
 
-// -------------------------------------------------------------------- boot
 (async function boot() {
-  renderHeader();
   try { app.config = await api.config(); } catch {}
   if (session.token) {
-    try { const me = await api.me(); app.user = me.user; session.departments = me.departments; }
-    catch { session.set(null); }
+    try {
+      const me = await api.me();
+      app.user = me.user;
+      session.departments = me.departments || [];
+    } catch {
+      session.set(null);
+    }
   }
-  renderHeader(); renderFooter();
   app.refreshNotifications();
   await route();
 })();

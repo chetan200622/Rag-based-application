@@ -33,6 +33,17 @@ def _actor(user: User) -> Dict[str, str]:
     return {"id": user.id, "employee_id": user.employee_id, "name": user.name, "role": user.role}
 
 
+def _friendly_chat_error(exc: Exception) -> Tuple[int, str]:
+    msg = str(exc).lower()
+    if "429" in msg or "rate_limit" in msg or "rate limit" in msg or "quota" in msg:
+        return 429, "AI assistant request quota or rate limit reached. Please wait a moment and try again."
+    if "401" in msg or "invalid_api_key" in msg or "api key" in msg or "authentication" in msg:
+        return 503, "AI assistant credentials are unavailable or invalid. Please check your configuration."
+    if "timeout" in msg or "timed out" in msg or "connect" in msg or "network" in msg:
+        return 503, "The AI assistant timed out or could not reach the LLM service. Please try again shortly."
+    return 500, "Unable to complete the AI request right now. Please try again."
+
+
 async def _prepare(payload: ChatRequest, user: User) -> Tuple[Dict[str, Any], str]:
     if payload.thread_id:
         if not await owns_thread(payload.thread_id, user.id):
@@ -61,7 +72,8 @@ async def chat(payload: ChatRequest, user: User = Depends(get_current_user)) -> 
         result = await get_app().ainvoke(inputs)
     except Exception as exc:
         logger.exception("Graph execution failed")
-        raise HTTPException(500, str(exc)) from exc
+        code, detail = _friendly_chat_error(exc)
+        raise HTTPException(code, detail) from exc
 
     tool_used = result.get("tool_used")
     envelope = result.get("tool_results") or {}
@@ -71,6 +83,7 @@ async def chat(payload: ChatRequest, user: User = Depends(get_current_user)) -> 
         sources=result.get("sources", []),
         tool_used=tool_used,
         tool_result=envelope.get("result") if tool_used in UI_CARD_TOOLS else None,
+        pending_confirmation=envelope.get("pending_confirmation"),
         verification=result.get("verification", ""),
         thread_id=thread_id,
     )
@@ -108,7 +121,7 @@ async def chat_stream(payload: ChatRequest, user: User = Depends(get_current_use
                             "need_retrieval": node_output.get("need_retrieval", False),
                             "need_tools": node_output.get("need_tools", False),
                         })
-                    elif node_name in ("tool_route", "parallel_node") and node_output.get("tool_used"):
+                    elif node_name in ("tool_route", "parallel_node", "eligibility_evaluate", "leave_action") and node_output.get("tool_used"):
                         envelope = node_output.get("tool_results", {}) or {}
                         data = {"tool_used": node_output["tool_used"], "arguments": envelope.get("arguments", {})}
                         if node_output["tool_used"] in UI_CARD_TOOLS:
@@ -131,12 +144,14 @@ async def chat_stream(payload: ChatRequest, user: User = Depends(get_current_use
                 "sources": final_state.get("sources", []),
                 "tool_used": tool_used,
                 "tool_result": envelope.get("result") if tool_used in UI_CARD_TOOLS else None,
+                "pending_confirmation": envelope.get("pending_confirmation"),
                 "verification": final_state.get("verification", ""),
                 "thread_id": thread_id,
             })
         except Exception as exc:
             logger.exception("Streaming chat failed")
-            yield _sse("error", {"detail": str(exc)})
+            _, detail = _friendly_chat_error(exc)
+            yield _sse("error", {"detail": detail})
 
     return StreamingResponse(
         event_stream(),

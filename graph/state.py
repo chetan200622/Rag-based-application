@@ -1,4 +1,4 @@
-"""Shared LangGraph state definition for the Enterprise Knowledge Copilot."""
+"""Shared LangGraph state definition for IntelliHR."""
 from typing import Any, Dict, List, TypedDict
 
 from langchain_core.documents import Document
@@ -19,12 +19,16 @@ class State(TypedDict, total=False):
     query_type: str
     need_retrieval: bool
     need_tools: bool
+    eligibility_params: Dict[str, Any]
+    leave_action_params: Dict[str, Any]
 
-    # retrieval / tools
+    # retrieval / tools / deterministic eligibility
     rag_docs: List[Document]
     relevant_docs: List[Document]
     tool_results: Dict[str, Any]
-    tool_used: str  # name of the MCP tool that was actually invoked, if any
+    tool_calls: List[Dict[str, Any]]
+    tool_used: str
+    eligibility_result: Dict[str, Any]
 
     # context assembly
     rag_context: str

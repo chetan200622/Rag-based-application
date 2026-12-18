@@ -1,10 +1,10 @@
 """
-Async repository for document/vector operations (hybrid pgvector + lexical search)
-over the single enterprise knowledge base.
+Async repository for document/vector operations (hybrid pgvector + lexical +
+cross-reference search) over the single enterprise knowledge base.
 """
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from langchain_core.documents import Document as LCDocument
 from sqlalchemy import select, text
@@ -15,16 +15,42 @@ from db.models import Document
 from db.session import get_session
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+(?:[-.][a-z0-9]+)*")
+_POLICY_ID_RE = re.compile(r"\b(HR-\d{2})\b", re.IGNORECASE)
+_SEC_REF_RE = re.compile(r"\bsection\s+(\d+\.\d+)\b", re.IGNORECASE)
+
 _STOPWORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for",
     "from", "how", "i", "if", "in", "is", "it", "may", "me", "my", "need", "of",
     "on", "or", "the", "to", "what", "when", "where", "which", "who", "will", "with",
 }
 
+_LEXICAL_SYNONYMS: Dict[str, Tuple[str, ...]] = {
+    "earned": ("el",),
+    "el": ("earned",),
+    "sick": ("sl",),
+    "sl": ("sick",),
+    "casual": ("cl",),
+    "cl": ("casual",),
+    "wfh": ("remote", "hybrid"),
+    "remote": ("wfh",),
+    "lwp": ("unpaid",),
+}
+
 
 def _query_terms(query: str) -> List[str]:
     tokens = _TOKEN_RE.findall(query.lower())
-    return [t for t in tokens if len(t) >= 2 and t not in _STOPWORDS]
+    base = [t for t in tokens if len(t) >= 2 and t not in _STOPWORDS]
+    expanded: List[str] = []
+    seen: Set[str] = set()
+    for t in base:
+        if t not in seen:
+            seen.add(t)
+            expanded.append(t)
+        for syn in _LEXICAL_SYNONYMS.get(t, ()):
+            if syn not in seen:
+                seen.add(syn)
+                expanded.append(syn)
+    return expanded
 
 
 async def store_document(session: AsyncSession, content: str, metadata: Optional[dict] = None) -> int:
@@ -45,20 +71,33 @@ async def store_documents_bulk(content_metadata: List[Dict[str, Any]]) -> List[i
     return ids
 
 
-async def search_documents(query: str, k: int = 5) -> List[LCDocument]:
-    """Hybrid pgvector semantic search + PostgreSQL lexical/policy-ID matching."""
+async def search_documents(
+    query: str,
+    k: int = 6,
+    policy_ids: Optional[List[str]] = None,
+) -> List[LCDocument]:
+    """Hybrid pgvector semantic search + precise lexical + related-section retrieval."""
     query_vector = await embed_query(query)
-    candidate_limit = max(k * 4, 16)
+    candidate_limit = max(k * 4, 20)
     terms = _query_terms(query)
+    explicit_pids = {p.upper() for p in (policy_ids or [])} | {
+        m.upper() for m in _POLICY_ID_RE.findall(query)
+    }
 
     async with get_session() as session:
-        vec_rows = (
-            await session.execute(
-                select(Document, Document.embedding.l2_distance(query_vector).label("dist"))
-                .order_by("dist")
-                .limit(candidate_limit)
-            )
-        ).all()
+        stmt = select(Document, Document.embedding.l2_distance(query_vector).label("dist"))
+        if explicit_pids:
+            stmt = stmt.where(Document.doc_metadata["document_id"].as_string().in_(sorted(explicit_pids)))
+        vec_rows = (await session.execute(stmt.order_by("dist").limit(candidate_limit))).all()
+
+        if not vec_rows and explicit_pids:
+            vec_rows = (
+                await session.execute(
+                    select(Document, Document.embedding.l2_distance(query_vector).label("dist"))
+                    .order_by("dist")
+                    .limit(candidate_limit)
+                )
+            ).all()
 
         lex_rows: List[Document] = []
         if terms:
@@ -74,22 +113,64 @@ async def search_documents(query: str, k: int = 5) -> List[LCDocument]:
             )
             lex_rows = list((await session.execute(lex_stmt)).scalars().all())
 
-    scored: Dict[int, Dict[str, Any]] = {}
-    for rank, (row, dist) in enumerate(vec_rows):
-        sem_score = 1.0 / (1.0 + float(dist))
-        scored[row.id] = {"row": row, "score": sem_score + (0.12 / (rank + 1))}
+        scored: Dict[int, Dict[str, Any]] = {}
+        for rank, (row, dist) in enumerate(vec_rows):
+            sem_score = 1.0 / (1.0 + float(dist))
+            scored[row.id] = {"row": row, "score": sem_score + (0.12 / (rank + 1))}
 
-    for rank, row in enumerate(lex_rows):
-        entry = scored.setdefault(row.id, {"row": row, "score": 0.0})
-        entry["score"] += 0.25 + (0.10 / (rank + 1))
+        for rank, row in enumerate(lex_rows):
+            entry = scored.setdefault(row.id, {"row": row, "score": 0.0})
+            entry["score"] += 0.25 + (0.10 / (rank + 1))
 
-    # Boost exact token / policy-ID / acronym hits (e.g. HR-12, EL, WFH, LWP, Visakhapatnam)
-    if terms:
-        for entry in scored.values():
-            low = entry["row"].content.lower()
-            hits = sum(1 for t in terms if re.search(rf"\b{re.escape(t)}\b", low))
-            if hits:
-                entry["score"] += 0.06 * (hits / len(terms)) + 0.02 * min(hits, 4)
+        if terms:
+            for entry in scored.values():
+                row = entry["row"]
+                meta = row.doc_metadata or {}
+                low = row.content.lower()
+                hits = sum(1 for t in terms if re.search(rf"\b{re.escape(t)}\b", low))
+                if hits:
+                    entry["score"] += 0.06 * (hits / len(terms)) + 0.02 * min(hits, 4)
+                sec_title = (meta.get("section_title") or "").lower()
+                if "worked example" not in sec_title:
+                    entry["score"] += 0.025
+                if explicit_pids and (meta.get("document_id") or "").upper() in explicit_pids:
+                    entry["score"] += 0.15
+
+        prelim = sorted(scored.values(), key=lambda e: e["score"], reverse=True)
+
+        # Related-section expansion (0 LLM calls): resolve explicit `section X.Y` links
+        # and foundational eligibility / approval-matrix sections from top matched policies.
+        if prelim:
+            top_score = prelim[0]["score"]
+            top_meta = prelim[0]["row"].doc_metadata or {}
+            top_doc_id = top_meta.get("document_id") or ""
+            top_docs = {
+                (e["row"].doc_metadata or {}).get("document_id") or ""
+                for e in prelim[:2]
+            }
+            wanted_secs: Set[str] = set()
+            for e in prelim[:3]:
+                for m in _SEC_REF_RE.findall(e["row"].content):
+                    wanted_secs.add(m)
+            if top_doc_id.startswith("HR-"):
+                doc_num = top_doc_id.split("-")[1].lstrip("0") or "1"
+                wanted_secs.add(f"{doc_num}.1")
+            if "HR-11" in top_docs:
+                wanted_secs.add("11.2")
+
+            if wanted_secs:
+                ref_rows = (
+                    await session.execute(
+                        select(Document).where(
+                            Document.doc_metadata["section_id"].as_string().in_(sorted(wanted_secs))
+                        )
+                    )
+                ).scalars().all()
+                for row in ref_rows:
+                    if row.id not in scored:
+                        scored[row.id] = {"row": row, "score": max(0.45, top_score - 0.12)}
+                    else:
+                        scored[row.id]["score"] += 0.06
 
     ranked = sorted(scored.values(), key=lambda e: e["score"], reverse=True)[:k]
     return [

@@ -31,11 +31,17 @@ async def invoke_with_backoff(runnable: Any, messages: Any, max_attempts: int = 
     delay = 3.0
     for attempt in range(1, max_attempts + 1):
         try:
+            logger.info(f"LLM invoke attempt={attempt} model={settings.groq_model}")
             return await runnable.ainvoke(messages)
         except Exception as exc:
             msg = str(exc).lower()
             is_rate_limit = "429" in msg or "rate_limit" in msg or "rate limit" in msg
-            is_json_err = "json_validate_failed" in msg or "failed to validate json" in msg
+            is_json_err = (
+                "json_validate_failed" in msg
+                or "failed to validate json" in msg
+                or "output_parsing_failure" in msg
+                or "failed to parse" in msg
+            )
             if is_rate_limit and attempt < max_attempts:
                 logger.warning(f"Groq rate limit hit (attempt {attempt}/{max_attempts}); retrying in {delay:.1f}s")
                 await asyncio.sleep(delay)

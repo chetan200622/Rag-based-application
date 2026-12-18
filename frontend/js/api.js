@@ -1,12 +1,19 @@
-// Thin API client. Token lives in localStorage; a 401 anywhere logs the user out.
+// Thin API client bound to IntelliHR backend routes.
 const BASE = "/api/v1";
-const KEY = "kc_token";
+const KEY = "ihr_token";
 
 export const session = {
-  token: (() => { try { return localStorage.getItem(KEY); } catch { return null; } })(),
-  user: null,
+  token: (() => {
+    try { return localStorage.getItem(KEY) || localStorage.getItem("kc_token"); } catch { return null; }
+  })(),
   departments: [],
-  set(token) { this.token = token; try { token ? localStorage.setItem(KEY, token) : localStorage.removeItem(KEY); } catch {} },
+  set(token) {
+    this.token = token;
+    try {
+      if (token) { localStorage.setItem(KEY, token); localStorage.removeItem("kc_token"); }
+      else { localStorage.removeItem(KEY); localStorage.removeItem("kc_token"); }
+    } catch {}
+  },
 };
 
 let onUnauthorized = () => {};
@@ -19,15 +26,30 @@ async function request(path, { method = "GET", json, form, auth = true } = {}) {
   if (json !== undefined) { headers["Content-Type"] = "application/json"; body = JSON.stringify(json); }
   if (form) body = form;
   const res = await fetch(BASE + path, { method, headers, body });
-  if (res.status === 401 && auth) { onUnauthorized(); throw new Error("Please sign in again."); }
+  if (res.status === 401 && auth) { onUnauthorized(); throw new Error("Session expired. Please sign in again."); }
   let data = null;
-  try { data = await res.json(); } catch { /* empty body */ }
+  try { data = await res.json(); } catch {}
   if (!res.ok) {
     const detail = data?.detail;
-    throw new Error(typeof detail === "string" ? detail : Array.isArray(detail) ? detail.map((d) => d.msg).join("; ") : `Request failed (${res.status})`);
+    throw new Error(
+      typeof detail === "string"
+        ? detail
+        : Array.isArray(detail)
+        ? detail.map((d) => d.msg).join("; ")
+        : `Request failed (${res.status})`,
+    );
   }
   return data;
 }
+
+const qs = (params = {}) => {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v != null && String(v).trim() !== "") sp.set(k, String(v));
+  }
+  const str = sp.toString();
+  return str ? `?${str}` : "";
+};
 
 export const api = {
   config: () => request("/auth/config", { auth: false }),
@@ -38,6 +60,20 @@ export const api = {
   users: () => request("/users"),
   addUser: (p) => request("/users", { method: "POST", json: p }),
   editUser: (id, p) => request(`/users/${id}`, { method: "PATCH", json: p }),
+  onboardUser: (id, p) => request(`/users/${id}/onboard`, { method: "POST", json: p }),
+
+  leaveProfile: () => request("/leaves/profile"),
+  leaveBalances: (p) => request(`/leaves/balances${qs(p)}`),
+  leaveRequests: (p) => request(`/leaves/requests${qs(p)}`),
+  teamMembers: (p) => request(`/leaves/team${qs(p)}`),
+  teamLeaveRequests: (p) => request(`/leaves/team-requests${qs(p)}`),
+  submitLeave: (p) => request("/leaves/requests", { method: "POST", json: p }),
+  previewDecision: (p) => request("/leaves/preview/decision", { method: "POST", json: p }),
+  previewCancel: (p) => request("/leaves/preview/cancel", { method: "POST", json: p }),
+  approveLeave: (id, p) => request(`/leaves/requests/${encodeURIComponent(id)}/approve`, { method: "POST", json: p }),
+  rejectLeave: (id, p) => request(`/leaves/requests/${encodeURIComponent(id)}/reject`, { method: "POST", json: p }),
+  cancelLeave: (id, p) => request(`/leaves/requests/${encodeURIComponent(id)}/cancel`, { method: "POST", json: p }),
+  pendingConfirmation: (threadId) => request(`/leaves/confirmations/pending${qs({ thread_id: threadId })}`),
 
   tasks: (scope = "mine") => request(`/tasks?scope=${scope}`),
   taskStats: () => request("/tasks/stats"),
@@ -45,7 +81,7 @@ export const api = {
   patchTask: (id, p) => request(`/tasks/${id}`, { method: "PATCH", json: p }),
   deleteTask: (id) => request(`/tasks/${id}`, { method: "DELETE" }),
 
-  notifications: () => request("/notifications"),
+  notifications: (unreadOnly = false) => request(`/notifications${unreadOnly ? "?unread_only=true" : ""}`),
   readAll: () => request("/notifications/read-all", { method: "POST" }),
   readOne: (id) => request(`/notifications/${id}/read`, { method: "POST" }),
 
@@ -56,10 +92,13 @@ export const api = {
 
   documents: () => request("/documents"),
   deleteDocument: (source) => request(`/documents?source=${encodeURIComponent(source)}`, { method: "DELETE" }),
-  ingest: (files) => { const f = new FormData(); files.forEach((file) => f.append("files", file)); return request("/ingest", { method: "POST", form: f }); },
+  ingest: (files) => {
+    const f = new FormData();
+    files.forEach((file) => f.append("files", file));
+    return request("/ingest", { method: "POST", form: f });
+  },
 };
 
-/** POST /chat/stream and yield {event, data} frames as they arrive. */
 export async function* streamChat(question, threadId, signal) {
   const res = await fetch(BASE + "/chat/stream", {
     method: "POST",
@@ -82,8 +121,10 @@ export async function* streamChat(question, threadId, signal) {
     buf += decoder.decode(value, { stream: true });
     let idx;
     while ((idx = buf.indexOf("\n\n")) >= 0) {
-      const frame = buf.slice(0, idx); buf = buf.slice(idx + 2);
-      let event = "message"; const data = [];
+      const frame = buf.slice(0, idx);
+      buf = buf.slice(idx + 2);
+      let event = "message";
+      const data = [];
       for (const line of frame.split("\n")) {
         if (line.startsWith("event:")) event = line.slice(6).trim();
         else if (line.startsWith("data:")) data.push(line.slice(5).trim());

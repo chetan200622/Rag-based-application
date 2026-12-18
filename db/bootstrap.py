@@ -10,7 +10,7 @@ from typing import Any, Dict, List
 
 from sqlalchemy import func, select, text
 
-from app.config import settings
+from app.config import get_settings, settings
 from app.logging_config import logger
 from app.security import hash_password
 from core.timeutil import parse_date
@@ -47,6 +47,38 @@ _POST_CREATE_MIGRATIONS = [
     "ALTER TABLE messages ADD COLUMN IF NOT EXISTS tool_used VARCHAR",
     "ALTER TABLE messages ADD COLUMN IF NOT EXISTS tool_result JSON",
     "CREATE INDEX IF NOT EXISTS ix_threads_user_id ON threads (user_id)",
+    "ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS requires_hr_approval BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS approval_stage VARCHAR NOT NULL DEFAULT 'pending_manager'",
+    "ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS manager_decision VARCHAR",
+    "ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS manager_decided_by VARCHAR",
+    "ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS manager_decided_at TIMESTAMPTZ",
+    "ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS hr_decision VARCHAR",
+    "ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS hr_decided_by VARCHAR",
+    "ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS hr_decided_at TIMESTAMPTZ",
+    "ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS hr_remarks TEXT",
+    "CREATE INDEX IF NOT EXISTS ix_leave_requests_approval_stage ON leave_requests (approval_stage)",
+    "UPDATE leave_requests SET approval_stage = 'completed', manager_decision = 'approved' WHERE status = 'approved' AND approval_stage = 'pending_manager'",
+    "UPDATE leave_requests SET approval_stage = 'rejected', manager_decision = 'rejected' WHERE status = 'rejected' AND approval_stage = 'pending_manager'",
+    "UPDATE leave_requests SET approval_stage = 'cancelled' WHERE status = 'cancelled' AND approval_stage = 'pending_manager'",
+    "UPDATE users SET is_active = FALSE WHERE employment_status = 'inactive' AND is_active IS TRUE",
+    "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS reference_id VARCHAR",
+    "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS dedup_key VARCHAR",
+    "CREATE INDEX IF NOT EXISTS ix_notifications_reference_id ON notifications (reference_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_notifications_user_dedup ON notifications (user_id, dedup_key) WHERE dedup_key IS NOT NULL",
+    "CREATE SEQUENCE IF NOT EXISTS leave_request_id_seq START WITH 4",
+    """
+    DO $$
+    DECLARE max_num INTEGER;
+    BEGIN
+        SELECT COALESCE(MAX(CAST(substring(request_id FROM '(\\d+)$') AS INTEGER) % 1000), 3)
+        INTO max_num
+        FROM leave_requests
+        WHERE request_id ~ '^LV-[0-9]{2}[0-9]{3,}$';
+        IF max_num >= 3 THEN
+            PERFORM setval('leave_request_id_seq', GREATEST(max_num, (SELECT last_value FROM leave_request_id_seq)), true);
+        END IF;
+    END $$;
+    """,
 ]
 
 _SYSTEM_ROLE_MAP = {
@@ -228,15 +260,23 @@ async def seed_asterbridge_data(password_plain: str) -> Dict[str, int]:
 
 
 async def seed_users() -> None:
-    if settings.admin_email and settings.admin_password:
-        existing = await get_user_by_email(settings.admin_email)
-        password_hash = hash_password(settings.admin_password)
+    cur = get_settings()
+    if cur.admin_email and cur.admin_password:
+        existing = await get_user_by_email(cur.admin_email)
+        password_hash = hash_password(cur.admin_password)
         if existing:
-            await update_user(existing.id, role="hr", password_hash=password_hash)
+            await update_user(
+                existing.id,
+                role="hr",
+                password_hash=password_hash,
+                is_active=True,
+                employment_status="confirmed",
+                probation_status="completed",
+            )
         else:
             await create_user(
-                name=settings.admin_name,
-                email=settings.admin_email,
+                name=cur.admin_name,
+                email=cur.admin_email,
                 password_hash=password_hash,
                 role="hr",
                 department="People Operations",
@@ -244,13 +284,14 @@ async def seed_users() -> None:
                 employment_type="permanent",
                 employment_status="confirmed",
                 probation_status="completed",
+                is_active=True,
             )
-        logger.info(f"Ensured configured HR admin {settings.admin_email}")
+        logger.info(f"Ensured configured HR admin {cur.admin_email}")
 
-    if settings.seed_demo_users:
-        if not settings.demo_password:
+    if cur.seed_demo_users:
+        if not cur.demo_password:
             raise RuntimeError("DEMO_PASSWORD must be set when SEED_DEMO_USERS is enabled.")
-        stats = await seed_asterbridge_data(settings.demo_password)
+        stats = await seed_asterbridge_data(cur.demo_password)
         logger.info(
             "Asterbridge demo seed checked/applied: "
             f"{stats['employees_created']} employees, "

@@ -13,11 +13,14 @@ export async function mount(root, params) {
   const board = h("div", { class: "board" });
   const stats = h("div", { class: "stats" });
   const tabs = h("div", { class: "tabs", style: "width:fit-content;margin:0" });
-  const page = h("section", { class: "page" }, h("div", { class: "container" },
-    h("div", { class: "page-head" },
-      h("div", null, h("h1", null, "Tasks"), h("p", null, me.role === "employee" ? "Work assigned to you. Move cards forward as you go — the person who assigned it is told automatically." : "Everything you’ve been given and everything you’ve handed out, in one place.")),
-      h("button", { class: "btn btn-primary", type: "button", onclick: openNew, html: icon("plus") + " New task" })),
-    stats, h("div", { class: "toolbar" }, tabs), board));
+  const page = h("div", { class: "stack" },
+    h("div", { class: "page-toolbar" },
+      tabs,
+      h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: openNew, html: icon("plus") + " New task" }),
+    ),
+    stats,
+    board,
+  );
   root.replaceChildren(page);
 
   const scopes = [["mine", "Assigned to me"], ["assigned_by_me", "Assigned by me"], ...(me.role === "hr" ? [["all", "All tasks"]] : [])];
@@ -33,8 +36,9 @@ export async function mount(root, params) {
   }
 
   function renderStats(s) {
-    const tile = (cls, ic, n, label) => h("div", { class: `stat ${cls}` }, h("span", { class: "si", html: icon(ic) }), h("div", null, h("b", null, String(n)), h("span", null, label)));
-    stats.replaceChildren(tile("", "list", s.todo, "To do"), tile("", "clock", s.in_progress, "In progress"), tile("okk", "check", s.done, "Done"), tile("warn", "alert", s.overdue, "Overdue"));
+    const tile = (label, n) => h("div", { class: "kpi" }, h("div", { class: "kpi-top" }, h("span", null, label)), h("div", { class: "kpi-val" }, String(n)));
+    stats.className = "kpi-grid";
+    stats.replaceChildren(tile("To do", s.todo), tile("In progress", s.in_progress), tile("Done", s.done), tile("Overdue", s.overdue));
   }
 
   async function setStatus(t, status) {
@@ -55,7 +59,7 @@ export async function mount(root, params) {
       h("div", { class: "tags" },
         h("span", { class: `pill ${t.priority}` }, t.priority),
         t.overdue ? h("span", { class: "pill overdue" }, "Overdue") : null,
-        h("span", { class: "pill" , style: "background:#f3f5fa" }, `#${t.id}`)),
+        h("span", { class: "pill", style: "background:var(--neutral-bg)" }, `#${t.id}`)),
       h("h4", null, t.title),
       t.description ? h("p", { class: "desc" }, t.description) : null,
       h("div", { class: "tags" }, h("span", { class: "chip", html: icon("clock") + " " }, fmtDue(t.due_date)),

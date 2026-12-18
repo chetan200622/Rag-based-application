@@ -171,6 +171,8 @@ async def ingest_pdf(
     chunk_items = await asyncio.to_thread(
         _load_and_split, file_path, source, meta, chunk_size, chunk_overlap
     )
+    if not chunk_items:
+        raise ValueError(f"{source}: no readable text content found.")
     payload = [
         {
             "content": item["content"],

@@ -16,7 +16,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import settings
 from db.models import User
-from db.user_repository import get_user_by_id
+from db.user_repository import get_user_by_id, is_initial_hr_admin
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -103,4 +103,5 @@ def user_public(user: User) -> Dict:
         "joining_date": user.joining_date.isoformat() if user.joining_date else None,
         "remote_compatible": user.remote_compatible,
         "is_active": user.is_active,
+        "is_initial_hr_admin": is_initial_hr_admin(user),
     }

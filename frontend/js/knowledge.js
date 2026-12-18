@@ -1,96 +1,145 @@
-// Knowledge base: ONE shared company library. HR/managers add a document once;
-// it is embedded into the shared vector store and every user can ask about it in
-// any chat, now or later. Chats never own documents - they only read this library.
+// Knowledge Base: HR policy management with document IDs, version, effective date,
+// chunk counts, upload/replace, and confirmation-gated deletion.
 import { api } from "./api.js";
 import { app } from "./state.js";
-import { h, icon, toast, timeAgo } from "./ui.js";
-
-const typeOf = (name) => (name.split(".").pop() || "file").toLowerCase();
-const pct = (n) => n.toLocaleString();
+import { fmtDate, h, icon, timeAgo, toast } from "./ui.js";
 
 export async function mount(root) {
-  const me = app.user;
-  const staff = me.role === "hr";
+  const isHr = app.user.role === "hr";
   let docs = [];
   let filter = "";
 
-  // ----- upload (staff only)
-  const input = h("input", { type: "file", accept: ".pdf,.txt,.md", multiple: true, hidden: true,
-    onchange: (e) => upload([...e.target.files]).finally(() => (e.target.value = "")) });
-  const pickBtn = h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => input.click(), html: icon("upload") + " Add documents" });
-  const dropBar = staff ? h("div", { class: "kb-drop",
-      ondragover: (e) => { e.preventDefault(); dropBar.classList.add("over"); },
-      ondragleave: () => dropBar.classList.remove("over"),
-      ondrop: (e) => { e.preventDefault(); dropBar.classList.remove("over"); upload([...e.dataTransfer.files]); } },
-    h("span", { class: "di", html: icon("upload") }),
-    h("div", { class: "grow" }, h("b", null, "Add once, everyone can use it"),
-      h("small", null, "Drop PDF, TXT or MD files here (15 MB max). Re-uploading a file with the same name replaces the old version.")),
-    pickBtn, input) : null;
+  const fileInput = h("input", {
+    type: "file", accept: ".pdf,.txt,.md", multiple: true, hidden: true,
+    onchange: (e) => upload([...e.target.files]).finally(() => { e.target.value = ""; }),
+  });
+  const uploadBtn = h("button", {
+    class: "btn btn-primary btn-sm", type: "button",
+    onclick: () => fileInput.click(),
+    html: icon("upload") + " Upload Policy",
+  });
+  const dropzone = isHr
+    ? h("div", {
+        class: "dropzone",
+        ondragover: (e) => { e.preventDefault(); dropzone.classList.add("over"); },
+        ondragleave: () => dropzone.classList.remove("over"),
+        ondrop: (e) => { e.preventDefault(); dropzone.classList.remove("over"); upload([...e.dataTransfer.files]); },
+      },
+        h("div", null,
+          h("b", null, "Upload or replace company policy documents"),
+          h("p", { class: "muted", style: "font-size:13px" }, "Supports PDF, TXT, MD (up to 15 MB). Uploading the same filename replaces older chunks."),
+        ),
+        h("div", null, uploadBtn, fileInput),
+      )
+    : null;
 
-  // ----- layout
-  const stats = h("div", { class: "kb-stats" });
-  const search = h("input", { class: "input", type: "search", placeholder: "Search documents", "aria-label": "Search documents",
-    oninput: (e) => { filter = e.target.value.toLowerCase(); renderList(); } });
-  const toolbar = h("div", { class: "kb-toolbar" }, h("div", { class: "searchbox" }, h("span", { html: icon("search") }), search));
-  const list = h("div", { class: "card kb-list" }, h("div", { class: "loading" }, h("div", { class: "spinner blue" })));
+  const statsRow = h("div", { class: "kpi-grid" });
+  const search = h("input", {
+    class: "input", type: "search", style: "max-width:320px", placeholder: "Search policy ID, title or file…",
+    "aria-label": "Search policy documents",
+    oninput: (e) => { filter = e.target.value.toLowerCase(); renderTable(); },
+  });
+  const card = h("div", { class: "card" }, h("div", { class: "loading" }, h("div", { class: "spinner" })));
 
-  root.replaceChildren(h("section", { class: "page" }, h("div", { class: "container" },
-    h("div", { class: "page-head" },
-      h("div", null, h("h1", null, "Knowledge base"),
-        h("p", null, "The company’s shared library. Documents are added once and are available to everyone, in every chat — no one has to upload them again."))),
-    stats, dropBar, toolbar, list)));
+  root.replaceChildren(
+    statsRow,
+    dropzone,
+    h("div", { class: "page-toolbar" }, search),
+    card,
+  );
 
   function renderStats() {
-    const chunks = docs.reduce((n, d) => n + d.chunks, 0);
+    const chunks = docs.reduce((s, d) => s + (d.chunks || 0), 0);
     const latest = docs.map((d) => d.added).filter(Boolean).sort().pop();
-    const tile = (ic, value, label) => h("div", { class: "kb-stat" }, h("span", { class: "si", html: icon(ic) }), h("div", null, h("b", null, value), h("small", null, label)));
-    stats.replaceChildren(
-      tile("file", pct(docs.length), docs.length === 1 ? "document" : "documents"),
-      tile("layers", pct(chunks), "searchable passages"),
-      tile("clock", latest ? timeAgo(latest) : "—", "last updated"));
+    statsRow.replaceChildren(
+      h("div", { class: "kpi" },
+        h("div", { class: "kpi-top" }, h("span", null, "Policy Documents"), h("span", { html: icon("file") })),
+        h("div", { class: "kpi-val" }, String(docs.length)),
+        h("div", { class: "kpi-sub" }, "Shared HR vector store"),
+      ),
+      h("div", { class: "kpi" },
+        h("div", { class: "kpi-top" }, h("span", null, "Indexed Chunks"), h("span", { html: icon("book") })),
+        h("div", { class: "kpi-val" }, chunks.toLocaleString()),
+        h("div", { class: "kpi-sub" }, "Section & page aware"),
+      ),
+      h("div", { class: "kpi" },
+        h("div", { class: "kpi-top" }, h("span", null, "Last Updated"), h("span", { html: icon("clock") })),
+        h("div", { class: "kpi-val", style: "font-size:18px" }, latest ? timeAgo(latest) : "—"),
+        h("div", { class: "kpi-sub" }, "FastEmbed pgvector index"),
+      ),
+    );
   }
 
-  function row(d) {
-    const t = typeOf(d.source);
-    const by = d.uploaded_by ? ` by ${d.uploaded_by}` : "";
-    return h("div", { class: "doc" },
-      h("span", { class: `fi ft-${t}` }, h("em", null, t.toUpperCase())),
-      h("div", { class: "grow" }, h("b", null, d.source), h("small", null, `${pct(d.chunks)} passages · added ${timeAgo(d.added)}${by}`)),
-      h("button", { class: "btn btn-ghost btn-sm", type: "button", title: "Open a new chat about this document",
-        onclick: () => app.navigate(`#/chat?ask=${encodeURIComponent(`Summarize the document “${d.source}” and list the key points.`)}`), html: icon("chat") + " Ask" }),
-      me.role === "hr" ? h("button", { class: "btn btn-danger btn-sm", type: "button", onclick: async () => {
-        if (!confirm(`Remove “${d.source}” from the knowledge base? It will disappear for everyone.`)) return;
-        try { await api.deleteDocument(d.source); toast("Removed", d.source, "ok", 2500); await load(); } catch (ex) { toast("Couldn’t remove", ex.message, "error"); }
-      } }, "Remove") : null);
-  }
-
-  function renderList() {
-    toolbar.hidden = !docs.length;
-    if (!docs.length) {
-      list.replaceChildren(h("div", { class: "empty-card" },
-        h("div", { class: "empty-ico", html: icon("book") }),
-        h("h3", null, "Nothing here yet"),
-        h("p", null, staff ? "Add your first policy, scheme or handbook above. It becomes available to every employee straight away." : "No documents have been added yet. HR will publish them here.")));
+  function renderTable() {
+    const shown = docs.filter((d) => {
+      if (!filter) return true;
+      return `${d.document_id} ${d.title} ${d.source}`.toLowerCase().includes(filter);
+    });
+    if (!shown.length) {
+      card.replaceChildren(h("div", { class: "empty-state" },
+        h("span", { html: icon("book") }),
+        h("p", null, docs.length ? "No policy documents match your search." : "No documents ingested yet."),
+      ));
       return;
     }
-    const shown = docs.filter((d) => d.source.toLowerCase().includes(filter));
-    list.replaceChildren(...(shown.length ? shown.map(row) : [h("div", { class: "empty-card" }, "No documents match your search.")]));
-  }
-
-  async function load() {
-    try { docs = (await api.documents()).documents; renderStats(); renderList(); }
-    catch (ex) { list.replaceChildren(h("div", { class: "empty-card" }, ex.message)); }
+    card.replaceChildren(h("div", { class: "table-wrap" }, h("table", { class: "tbl" },
+      h("thead", null, h("tr", null, ["Policy ID", "Title", "Source File", "Version", "Effective Date", "Chunks", "Updated", "Actions"].map((c) => h("th", null, c)))),
+      h("tbody", null, shown.map((d) => h("tr", null,
+        h("td", null, d.document_id ? h("span", { class: "badge badge-role hr" }, d.document_id) : h("span", { class: "muted" }, "—")),
+        h("td", null, h("b", null, d.title || d.source)),
+        h("td", { class: "muted" }, d.source),
+        h("td", null, d.version || "—"),
+        h("td", null, d.effective_date ? fmtDate(d.effective_date) : "—"),
+        h("td", null, String(d.chunks || 0)),
+        h("td", null, d.added ? timeAgo(d.added) : "—", d.uploaded_by ? h("div", { class: "muted", style: "font-size:11.5px" }, d.uploaded_by) : null),
+        h("td", null, h("div", { style: "display:flex;gap:6px" },
+          h("button", {
+            class: "btn btn-ghost btn-sm", type: "button",
+            onclick: () => app.navigate(`#/chat?ask=${encodeURIComponent(`Summarize ${d.document_id || d.title || d.source} key rules.`)}`),
+            html: icon("chat") + " Ask",
+          }),
+          isHr
+            ? h("button", {
+                class: "btn btn-danger btn-sm", type: "button",
+                onclick: async () => {
+                  if (!confirm(`Delete "${d.title || d.source}" (${d.source}) from the HR Knowledge Base?`)) return;
+                  try {
+                    await api.deleteDocument(d.source);
+                    toast("Document deleted", d.source, "ok");
+                    await load();
+                  } catch (ex) { toast("Delete failed", ex.message, "error"); }
+                },
+              }, "Delete")
+            : null,
+        )),
+      ))),
+    )));
   }
 
   async function upload(files) {
     if (!files.length) return;
-    pickBtn.disabled = true; pickBtn.replaceChildren(h("span", { class: "spinner" }), " Processing…");
+    uploadBtn.disabled = true;
+    uploadBtn.replaceChildren(h("span", { class: "spinner", style: "width:15px;height:15px;border-width:2px" }), " Ingesting…");
     try {
       const res = await api.ingest(files);
-      res.forEach((r) => toast(r.filename, `${r.replaced ? "Updated" : "Added"} · ${r.chunks_ingested} passages`, "ok"));
+      res.forEach((r) => toast(r.filename, `${r.replaced ? "Replaced" : "Ingested"} · ${r.chunks_ingested} chunks`, "ok"));
       await load();
-    } catch (ex) { toast("Upload failed", ex.message, "error"); }
-    finally { pickBtn.disabled = false; pickBtn.innerHTML = icon("upload") + " Add documents"; }
+    } catch (ex) {
+      toast("Upload failed", ex.message, "error");
+    } finally {
+      uploadBtn.disabled = false;
+      uploadBtn.innerHTML = icon("upload") + " Upload Policy";
+    }
+  }
+
+  async function load() {
+    try {
+      docs = (await api.documents()).documents || [];
+      renderStats();
+      renderTable();
+    } catch (ex) {
+      card.replaceChildren(h("div", { class: "empty-state" }, h("div", { class: "form-error" }, ex.message)));
+    }
   }
 
   await load();

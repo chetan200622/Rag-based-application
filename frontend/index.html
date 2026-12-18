@@ -3,52 +3,53 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Enterprise Copilot — your company's AI teammate</title>
-  <meta name="description" content="Assign tasks, notify your team and get verified answers from company documents — all from one chat." />
-  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+  <title>IntelliHR — AI Employee Operations Assistant</title>
+  <meta name="description" content="IntelliHR connects HR policy knowledge, live employee records, eligibility verification, and leave workflows in one workspace." />
+  <link rel="icon" href="/static/favicon.svg?v=taskora" type="image/svg+xml" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/app.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/app.css?v=taskora" />
+  <link rel="stylesheet" href="/static/css/landing.css?v=taskora" />
 </head>
 <body>
-  <div class="progress" id="progress" aria-hidden="true"></div>
+  <div id="appShell" class="app-root">
+    <div id="landingRoot" hidden></div>
+    <div id="authRoot" hidden></div>
 
-  <header class="site-header" id="siteHeader">
-    <div class="container header-inner">
-      <a class="brand" href="#/" id="brand" aria-label="Enterprise Copilot home"></a>
-
-      <nav class="nav" id="nav" aria-label="Main">
-        <a href="#/" data-nav="home">Home</a>
-        <a href="#/" data-scroll="why">Why Copilot</a>
-        <a href="#/" data-scroll="how">How it works</a>
-        <div class="nav-dd" id="workspaceMenu">
-          <button class="nav-dd-btn" type="button" aria-haspopup="true" aria-expanded="false">Workspace <span class="caret"></span></button>
-          <div class="nav-dd-panel" role="menu">
-            <a href="#/chat" data-nav="chat" role="menuitem">Chatbot</a>
-            <a href="#/tasks" data-nav="tasks" role="menuitem">Tasks</a>
-            <a href="#/knowledge" data-nav="knowledge" role="menuitem">Knowledge base</a>
-            <a href="#/team" data-nav="team" role="menuitem" data-roles="hr manager">Team</a>
-          </div>
+    <div id="workspaceShell" class="ws-shell" hidden>
+      <div class="sb-scrim" id="sbScrim" hidden></div>
+      <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
+        <div class="sb-head">
+          <a class="sb-brand" href="#/dashboard" id="sbBrand"></a>
+          <button class="sb-close" id="sbClose" type="button" aria-label="Close navigation"></button>
         </div>
-        <a href="#/" data-scroll="faq">FAQ</a>
-      </nav>
+        <nav class="sb-nav" id="sbNav" aria-label="Role navigation"></nav>
+        <div class="sb-foot" id="sbFoot"></div>
+      </aside>
 
-      <div class="header-actions" id="headerActions"></div>
-      <button class="burger" id="burger" type="button" aria-label="Open menu" aria-expanded="false"></button>
+      <div class="ws-main">
+        <header class="topbar" id="topbar">
+          <div class="topbar-left">
+            <button class="burger-btn" id="burgerBtn" type="button" aria-label="Open menu" aria-expanded="false"></button>
+            <div class="topbar-title">
+              <h1 id="pageTitle">Dashboard</h1>
+              <span class="topbar-sub" id="pageSub"></span>
+            </div>
+          </div>
+          <div class="topbar-actions" id="topbarActions"></div>
+        </header>
+
+        <main class="ws-content" id="view" tabindex="-1"></main>
+      </div>
     </div>
-  </header>
+  </div>
 
-  <main id="view" tabindex="-1"></main>
-
-  <footer class="site-footer" id="siteFooter"></footer>
-
-  <button class="to-top" id="toTop" type="button" aria-label="Back to top"></button>
   <div class="toasts" id="toasts" aria-live="polite"></div>
   <div id="modalRoot"></div>
 
   <script src="/static/vendor/marked.min.js"></script>
   <script src="/static/vendor/purify.min.js"></script>
-  <script type="module" src="/static/js/main.js"></script>
+  <script type="module" src="/static/js/main.js?v=taskora"></script>
 </body>
 </html>

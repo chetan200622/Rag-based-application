@@ -14,6 +14,7 @@ from fastmcp import FastMCP
 
 from core.timeutil import parse_date
 from db import leave_repository as leaves
+from db import leave_workflow_service as leave_wf
 from db import task_repository as tasks
 from db.user_repository import get_user_by_id, list_users, user_brief
 
@@ -21,7 +22,14 @@ mcp = FastMCP("enterprise-knowledge-copilot-tools")
 
 # Tools that change data. The graph skips answer-verification for these (there
 # is no document to "ground" a confirmation against) and never retries them.
-WRITE_TOOLS = {"assign_task", "update_task"}
+WRITE_TOOLS = {
+    "assign_task",
+    "update_task",
+    "apply_leave",
+    "approve_leave",
+    "reject_leave",
+    "cancel_leave",
+}
 
 
 async def _actor(actor_id: Optional[str]):
@@ -158,6 +166,116 @@ async def get_team_leave_requests(
             leave_type=leave_type,
             start_from=parse_date(start_from),
             end_to=parse_date(end_to),
+        )
+    except (tasks.TaskError, leaves.LeaveError, ValueError) as exc:
+        return {"error": str(exc)}
+
+
+# --------------------------------------------------------------------------
+# HR & Leave Write Tools (Phase 6, confirmation-gated)
+# --------------------------------------------------------------------------
+
+
+@mcp.tool
+async def apply_leave(
+    leave_type: str,
+    start_date: str,
+    end_date: Optional[str] = None,
+    working_days: Optional[float] = None,
+    reason: str = "",
+    confirmation_id: Optional[str] = None,
+    actor_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Submit a validated leave application for the authenticated employee.
+    Requires explicit backend user confirmation (`confirmation_id`); never writes unconfirmed.
+    """
+    try:
+        actor = await _actor(actor_id)
+        s_d = parse_date(start_date)
+        e_d = parse_date(end_date) if end_date else s_d
+        if not s_d:
+            raise leaves.LeaveError("A valid start_date is required.")
+        wd = float(working_days) if working_days is not None else None
+        return await leave_wf.apply_leave_tx(
+            actor,
+            leave_type=leave_type,
+            start_date=s_d,
+            end_date=e_d or s_d,
+            working_days=wd,
+            reason=reason,
+            confirmation_id=confirmation_id,
+        )
+    except (tasks.TaskError, leaves.LeaveError, ValueError) as exc:
+        return {"error": str(exc)}
+
+
+@mcp.tool
+async def approve_leave(
+    request_id: str,
+    remarks: str = "",
+    expected_stage: Optional[str] = None,
+    confirmation_id: Optional[str] = None,
+    actor_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Manager/HR tool: approve an assigned leave request stage (or pending future cancellation).
+    Requires explicit backend user confirmation and stage-level authorization.
+    """
+    try:
+        actor = await _actor(actor_id)
+        return await leave_wf.approve_leave_tx(
+            actor,
+            request_id=request_id,
+            remarks=remarks,
+            expected_stage=expected_stage,
+            confirmation_id=confirmation_id,
+        )
+    except (tasks.TaskError, leaves.LeaveError, ValueError) as exc:
+        return {"error": str(exc)}
+
+
+@mcp.tool
+async def reject_leave(
+    request_id: str,
+    reason: str,
+    expected_stage: Optional[str] = None,
+    confirmation_id: Optional[str] = None,
+    actor_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Manager/HR tool: reject an assigned pending leave request with a required reason,
+    releasing reserved paid leave without deducting remaining balance. Requires confirmation.
+    """
+    try:
+        actor = await _actor(actor_id)
+        return await leave_wf.reject_leave_tx(
+            actor,
+            request_id=request_id,
+            reason=reason,
+            expected_stage=expected_stage,
+            confirmation_id=confirmation_id,
+        )
+    except (tasks.TaskError, leaves.LeaveError, ValueError) as exc:
+        return {"error": str(exc)}
+
+
+@mcp.tool
+async def cancel_leave(
+    request_id: str,
+    reason: str = "",
+    expected_mode: Optional[str] = None,
+    confirmation_id: Optional[str] = None,
+    actor_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Withdraw own pending leave request (releasing reservations) or request manager-approved
+    cancellation for future approved leave (HR-01 §1.10). Requires confirmation.
+    """
+    try:
+        actor = await _actor(actor_id)
+        return await leave_wf.cancel_leave_tx(
+            actor,
+            request_id=request_id,
+            reason=reason,
+            expected_mode=expected_mode,
+            confirmation_id=confirmation_id,
         )
     except (tasks.TaskError, leaves.LeaveError, ValueError) as exc:
         return {"error": str(exc)}

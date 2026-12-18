@@ -30,6 +30,8 @@ async def ingest(files: List[UploadFile] = File(...), user: User = Depends(requi
         if suffix not in _ALLOWED:
             raise HTTPException(400, f"{name}: only PDF, TXT and MD files are supported.")
         data = await upload.read()
+        if not data or not data.strip():
+            raise HTTPException(400, f"{name}: file is empty.")
         if len(data) > _MAX_BYTES:
             raise HTTPException(413, f"{name} is larger than 15 MB.")
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
@@ -38,9 +40,13 @@ async def ingest(files: List[UploadFile] = File(...), user: User = Depends(requi
         started = datetime.now(timezone.utc)
         try:
             count = await ingest_pdf(tmp_path, source_name=name, uploaded_by=user.name)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(400, f"{name}: failed to parse document content.") from exc
         finally:
             os.unlink(tmp_path)
-        replaced = await delete_source(name, before=started) > 0
+        replaced = (await delete_source(name, before=started) > 0) if count > 0 else False
         responses.append(IngestResponse(filename=name, chunks_ingested=count, replaced=replaced))
     return responses
 

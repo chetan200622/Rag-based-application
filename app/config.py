@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     app_port: int = 8000
     log_level: str = "INFO"
     max_verification_retries: int = 2
+    max_mcp_tools_per_turn: int = 5
+    confirmation_ttl_minutes: int = 15
     app_timezone: str = "Asia/Kolkata"  # used for "today", "tomorrow", due dates
     reference_date: Optional[str] = None  # optional YYYY-MM-DD snapshot override for HR evals
     intellihr_data_dir: str = "intellihr_data"

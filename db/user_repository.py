@@ -1,12 +1,14 @@
 """User CRUD + the fuzzy "who did they mean?" lookup the chatbot relies on."""
 import difflib
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from db.models import (
+    AuditLog,
     EMPLOYMENT_STATUSES,
     EMPLOYMENT_TYPES,
     PROBATION_STATUSES,
@@ -14,6 +16,40 @@ from db.models import (
     User,
 )
 from db.session import get_session
+
+_AUDIT_TRACKED_FIELDS = (
+    "name",
+    "role",
+    "department",
+    "job_title",
+    "manager_id",
+    "office",
+    "employment_type",
+    "employment_status",
+    "probation_status",
+    "joining_date",
+    "remote_compatible",
+    "is_active",
+)
+
+
+def is_initial_hr_admin(user: Optional[User]) -> bool:
+    """Return True if `user` matches the configured ADMIN_EMAIL and has HR role."""
+    if user is None or user.role != "hr":
+        return False
+    configured = (get_settings().admin_email or "").strip().lower()
+    return bool(configured and (user.email or "").strip().lower() == configured)
+
+
+def _is_initial_admin_email(email: Optional[str]) -> bool:
+    configured = (get_settings().admin_email or "").strip().lower()
+    return bool(configured and (email or "").strip().lower() == configured)
+
+
+def _audit_val(val: Any) -> Any:
+    if isinstance(val, (date, datetime)):
+        return val.isoformat()
+    return val
 
 
 async def get_user_by_id(user_id: str) -> Optional[User]:
@@ -77,6 +113,8 @@ async def create_user(
     probation_status: Optional[str] = None,
     joining_date: Optional[date] = None,
     remote_compatible: bool = True,
+    is_active: bool = True,
+    actor_user_id: Optional[str] = None,
 ) -> User:
     if role not in ROLES:
         raise ValueError(f"role must be one of {ROLES}")
@@ -106,6 +144,7 @@ async def create_user(
             if not mgr:
                 raise ValueError(f"Manager '{mgr_eid}' not found")
 
+        effective_active = False if employment_status == "inactive" else bool(is_active)
         user = User(
             employee_id=eid,
             name=name.strip(),
@@ -121,13 +160,33 @@ async def create_user(
             probation_status=resolved_probation,
             joining_date=joining_date,
             remote_compatible=bool(remote_compatible),
+            is_active=effective_active,
         )
         session.add(user)
         await session.flush()
+        if actor_user_id:
+            changes = {
+                f: {"before": None, "after": _audit_val(getattr(user, f))}
+                for f in _AUDIT_TRACKED_FIELDS
+                if getattr(user, f) is not None
+            }
+            session.add(
+                AuditLog(
+                    actor_user_id=actor_user_id,
+                    target_user_id=user.id,
+                    action="user_created",
+                    changes=changes,
+                )
+            )
+            await session.flush()
         return user
 
 
-async def update_user(user_id: str, **fields: Any) -> Optional[User]:
+async def update_user(
+    user_id: str,
+    actor_user_id: Optional[str] = None,
+    **fields: Any,
+) -> Optional[User]:
     allowed = {
         "name",
         "role",
@@ -145,9 +204,29 @@ async def update_user(user_id: str, **fields: Any) -> Optional[User]:
     }
     nullable_fields = {"manager_id", "joining_date"}
     async with get_session() as session:
-        user = await session.get(User, user_id)
+        # Peek without locking first; if HR status may change, lock active HR rows in
+        # deterministic ID order BEFORE locking the target row to avoid AB/BA deadlocks.
+        peek = (
+            await session.execute(select(User.role, User.is_active).where(User.id == user_id))
+        ).first()
+        if not peek:
+            return None
+        if peek[0] == "hr":
+            await session.execute(
+                select(User.id)
+                .where(User.role == "hr", User.is_active.is_(True))
+                .order_by(User.id)
+                .with_for_update()
+            )
+
+        res = await session.execute(
+            select(User).where(User.id == user_id).with_for_update()
+        )
+        user = res.scalar_one_or_none()
         if not user:
             return None
+
+        cleaned: Dict[str, Any] = {}
         for key, value in fields.items():
             if key not in allowed:
                 continue
@@ -166,13 +245,67 @@ async def update_user(user_id: str, **fields: Any) -> Optional[User]:
                     mgr_eid = str(value).strip()
                     if mgr_eid == user.employee_id:
                         raise ValueError("An employee cannot be their own manager")
-                    mgr = (await session.execute(select(User.id).where(User.employee_id == mgr_eid))).scalar_one_or_none()
+                    mgr = (
+                        await session.execute(
+                            select(User.id).where(User.employee_id == mgr_eid)
+                        )
+                    ).scalar_one_or_none()
                     if not mgr:
                         raise ValueError(f"Manager '{mgr_eid}' not found")
                     value = mgr_eid
                 else:
                     value = None
+            cleaned[key] = value
+
+        # Synchronize employment_status="inactive" with is_active=False
+        resulting_status = cleaned.get("employment_status", user.employment_status)
+        if cleaned.get("employment_status") == "inactive":
+            cleaned["is_active"] = False
+        elif cleaned.get("is_active") is True and resulting_status == "inactive":
+            raise ValueError(
+                "Change employment_status from 'inactive' before reactivating the account."
+            )
+
+        new_role = cleaned.get("role", user.role)
+        new_active = cleaned.get("is_active", user.is_active)
+
+        # Protect the initial HR Admin identified by ADMIN_EMAIL
+        if _is_initial_admin_email(user.email) and (new_role != "hr" or not new_active):
+            raise ValueError("The initial HR Admin account cannot be demoted or deactivated.")
+
+        # Transaction-safe last-active-HR protection using ordered FOR UPDATE locks
+        if user.role == "hr" and user.is_active and (new_role != "hr" or not new_active):
+            hr_ids = (
+                await session.execute(
+                    select(User.id)
+                    .where(User.role == "hr", User.is_active.is_(True))
+                    .order_by(User.id)
+                    .with_for_update()
+                )
+            ).scalars().all()
+            if not [uid for uid in hr_ids if uid != user.id]:
+                raise ValueError("Cannot demote or deactivate the last active HR Admin.")
+
+        before_vals = {f: getattr(user, f) for f in _AUDIT_TRACKED_FIELDS}
+        for key, value in cleaned.items():
             setattr(user, key, value)
+
+        if actor_user_id:
+            changes: Dict[str, Dict[str, Any]] = {}
+            for f in _AUDIT_TRACKED_FIELDS:
+                old_v = before_vals[f]
+                new_v = getattr(user, f)
+                if old_v != new_v:
+                    changes[f] = {"before": _audit_val(old_v), "after": _audit_val(new_v)}
+            if changes:
+                session.add(
+                    AuditLog(
+                        actor_user_id=actor_user_id,
+                        target_user_id=user.id,
+                        action="user_updated",
+                        changes=changes,
+                    )
+                )
         await session.flush()
         return user
 

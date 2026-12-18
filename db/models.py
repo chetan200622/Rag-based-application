@@ -40,6 +40,14 @@ EMPLOYMENT_STATUSES = ("pending_onboarding", "probation", "confirmed", "not_appl
 PROBATION_STATUSES = ("pending", "on_probation", "completed", "not_applicable")
 LEAVE_TYPES = ("EL", "SL", "CL", "LWP")
 LEAVE_REQUEST_STATUSES = ("pending", "approved", "rejected", "cancelled")
+APPROVAL_STAGES = (
+    "pending_manager",
+    "pending_hr",
+    "completed",
+    "rejected",
+    "cancelled",
+    "cancellation_pending_manager",
+)
 TASK_STATUSES = ("todo", "in_progress", "done")
 TASK_PRIORITIES = ("low", "medium", "high", "urgent")
 
@@ -146,6 +154,15 @@ class LeaveRequest(Base):
     reason: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String, default="pending", index=True)
     manager_remarks: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    requires_hr_approval: Mapped[bool] = mapped_column(Boolean, default=False)
+    approval_stage: Mapped[str] = mapped_column(String, default="pending_manager", index=True)
+    manager_decision: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    manager_decided_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    manager_decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    hr_decision: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    hr_decided_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    hr_decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    hr_remarks: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     submitted_date: Mapped[date] = mapped_column(Date)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -183,6 +200,8 @@ class Notification(Base):
     title: Mapped[str] = mapped_column(String)
     body: Mapped[str] = mapped_column(Text, default="")
     task_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    reference_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
+    dedup_key: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     is_read: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -215,3 +234,41 @@ class Message(Base):
     tool_used: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     tool_result: Mapped[Any] = mapped_column(JSON, nullable=True)  # task cards survive reloads
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PendingActionConfirmation(Base):
+    """Single-use, time-bounded server-side confirmation state for write actions."""
+
+    __tablename__ = "pending_action_confirmations"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(String, ForeignKey("users.id"), index=True)
+    thread_id: Mapped[Optional[str]] = mapped_column(
+        String, ForeignKey("threads.id"), nullable=True, index=True
+    )
+    action_type: Mapped[str] = mapped_column(String)
+    payload_json: Mapped[Any] = mapped_column(JSON, default=dict)
+    payload_hash: Mapped[str] = mapped_column(String, index=True)
+    preview_text: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String, default="pending", index=True)
+    result_json: Mapped[Any] = mapped_column(JSON, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    consumed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuditLog(Base):
+    """Lightweight audit log for sensitive employee administration operations."""
+
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    actor_user_id: Mapped[Optional[str]] = mapped_column(
+        String, ForeignKey("users.id"), nullable=True, index=True
+    )
+    target_user_id: Mapped[str] = mapped_column(String, ForeignKey("users.id"), index=True)
+    action: Mapped[str] = mapped_column(String, index=True)
+    changes: Mapped[Any] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
