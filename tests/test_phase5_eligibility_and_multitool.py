@@ -173,7 +173,7 @@ async def test_leave_eligibility_scenarios_and_readonly(asterbridge, people, mon
         t24 = await evaluate_leave_eligibility(_actor(asterbridge.e1001), leave_type="EL", requested_days=7.0, retrieved_docs=docs_hr01)
         assert t24["eligibility_status"] == "not_eligible"
         assert t24["available_days"] == 6.0
-        assert t24["required_approvers"] == ["manager", "hr"]
+        assert t24["required_approvers"] == ["manager", "dept_hr"]
 
         # Sufficient balance (3 days EL) without dates -> insufficient_information (asks for dates)
         nodates = await evaluate_leave_eligibility(_actor(asterbridge.e1001), leave_type="EL", requested_days=3.0, retrieved_docs=docs_hr01)

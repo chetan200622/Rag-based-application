@@ -45,7 +45,10 @@ def test_database_url_is_normalised_for_asyncpg():
 def test_public_auth_config_does_not_disclose_demo_credentials():
     from app.api.routes_auth import public_config
 
-    assert asyncio.run(public_config()) == {"allow_signup": settings.allow_signup}
+    assert asyncio.run(public_config()) == {
+        "allow_signup": settings.allow_signup,
+        "google_client_id": (settings.google_client_id or "").strip(),
+    }
 
 
 def test_demo_accounts_are_disabled_by_default(monkeypatch):

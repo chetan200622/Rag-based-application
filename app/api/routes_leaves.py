@@ -50,7 +50,7 @@ async def get_my_profile(user: User = Depends(get_current_user)) -> dict:
 async def get_team(
     department: Optional[str] = None,
     employee: Optional[str] = None,
-    user: User = Depends(require_roles("manager", "hr")),
+    user: User = Depends(require_roles("manager", "dept_hr", "hr_admin")),
 ) -> dict:
     """Direct reports (for managers) or active directory (for HR)."""
     res = await read_repo.read_team_members(user, department=department, employee=employee)
@@ -69,7 +69,7 @@ async def get_pending_confirmation(
 @router.post("/preview/decision")
 async def preview_decision(
     payload: LeaveDecisionPreviewRequest,
-    user: User = Depends(require_roles("manager", "hr")),
+    user: User = Depends(require_roles("manager", "dept_hr", "hr_admin")),
 ) -> dict:
     res = await wf.prepare_leave_decision(
         user.id,
@@ -141,7 +141,8 @@ async def get_team_requests(
     leave_type: Optional[str] = None,
     start_from: Optional[str] = None,
     end_to: Optional[str] = None,
-    user: User = Depends(require_roles("manager", "hr")),
+    actionable_only: bool = False,
+    user: User = Depends(require_roles("manager", "dept_hr", "hr_admin")),
 ) -> dict:
     try:
         res = await read_repo.read_team_leave_requests(
@@ -151,10 +152,49 @@ async def get_team_requests(
             leave_type=leave_type,
             start_from=parse_date(start_from),
             end_to=parse_date(end_to),
+            actionable_only=actionable_only,
         )
         return _handle_result(res)
     except (read_repo.LeaveError, ValueError) as exc:
         raise HTTPException(400, str(exc))
+
+
+@router.post("/admin-record")
+async def admin_record_leave(
+    payload: LeaveApplyRequest,
+    user: User = Depends(require_roles("hr_admin")),
+) -> dict:
+    """Record My Leave: HR Admin direct leave recording with validation and audit logging (no self-approval)."""
+    try:
+        if not payload.confirmed:
+            prep = await wf.prepare_admin_leave_recording(
+                user.id,
+                leave_type=payload.leave_type,
+                start_date=payload.start_date,
+                end_date=payload.end_date,
+                requested_days=payload.working_days,
+                reason=payload.reason,
+            )
+            return _handle_result(prep)
+
+        s_d = parse_date(payload.start_date)
+        e_d = parse_date(payload.end_date) if payload.end_date else s_d
+        if not s_d:
+            raise HTTPException(400, "Valid start_date is required.")
+        res = await wf.record_admin_leave_tx(
+            user,
+            leave_type=payload.leave_type,
+            start_date=s_d,
+            end_date=e_d or s_d,
+            working_days=payload.working_days,
+            reason=payload.reason,
+            confirmation_id=payload.confirmation_id,
+            rest_confirmed=payload.confirmed and not payload.confirmation_id,
+        )
+        return _handle_result(res)
+    except (read_repo.LeaveError, ValueError) as exc:
+        msg = str(exc)
+        raise HTTPException(403 if "Unauthorized" in msg else 400, msg)
 
 
 @router.post("/requests")

@@ -53,28 +53,28 @@ const ROLE_PERSPECTIVES = {
     ],
   },
   hr: {
-    label: "HR",
-    title: "Centralized onboarding, policies, and company approvals.",
-    subtitle: "Configure new hires, maintain HR policy PDFs, and oversee company-wide leave stages.",
+    label: "Department HR & Admin",
+    title: "Department-scoped onboarding, policies, and tiered approvals.",
+    subtitle: "Configure departments, assign managers, maintain HR policy PDFs, and oversee escalated approvals.",
     bullets: [
-      "Onboard and manage employees.",
+      "Manage department employees & managers.",
       "Maintain company policy documents.",
-      "Manage company-wide leave workflows.",
+      "Review escalated & manager leave requests.",
       "Assign reporting managers and initialize leave balances.",
     ],
     mockTitle: "HR Operations · Sample View",
-    mockBadge: "HR Admin",
+    mockBadge: "HR Workspace",
     rows: [
-      { title: "Pending Onboarding Queue", sub: "Assign manager, joining date & leave rules", tag: "Onboard" },
-      { title: "Stage 2 HR Approval", sub: "Extended EL (>5 days) post-manager review", tag: "Pending HR" },
+      { title: "Department Setup & Onboarding", sub: "Assign manager, joining date & leave rules", tag: "Onboard" },
+      { title: "Escalated Approval Queue", sub: "Extended EL (>5 days) & manager leave requests", tag: "Pending HR" },
       { title: "Policy Knowledge Base", sub: "Indexed HR policy PDFs with section citations", tag: "HR-01..HR-12" },
     ],
   },
 };
 
 export function mount(root) {
-  const authCtaHref = "#/login?mode=register";
-  const authCtaLabel = "Get Started";
+  const authCtaHref = "#/login";
+  const authCtaLabel = "Access Workspace";
   const loginHref = "#/login";
   const loginLabel = "Log In";
 
@@ -620,10 +620,10 @@ export function mount(root) {
             {
               class: "lp-btn lp-btn-primary lp-btn-lg",
               href: authCtaHref,
-              html: `Get Started with IntelliHR ${icon("arrowR")}`,
+              html: `Access Workspace ${icon("arrowR")}`,
             },
           ),
-          h("a", { class: "lp-btn lp-btn-outline lp-btn-lg", href: loginHref }, loginLabel),
+          h("a", { class: "lp-btn lp-btn-outline lp-btn-lg", href: "#security", onclick: scrollToSection("security") }, "Security Overview"),
         ),
       ),
     ),

@@ -146,7 +146,7 @@ async def search_documents(
             top_doc_id = top_meta.get("document_id") or ""
             top_docs = {
                 (e["row"].doc_metadata or {}).get("document_id") or ""
-                for e in prelim[:2]
+                for e in prelim[:4]
             }
             wanted_secs: Set[str] = set()
             for e in prelim[:3]:
@@ -155,7 +155,10 @@ async def search_documents(
             if top_doc_id.startswith("HR-"):
                 doc_num = top_doc_id.split("-")[1].lstrip("0") or "1"
                 wanted_secs.add(f"{doc_num}.1")
-            if "HR-11" in top_docs:
+            if "HR-11" in top_docs or (
+                "HR-01" in top_docs
+                and any(t in {"el", "earned", "lwp", "approval", "approve", "approves", "approver"} for t in terms)
+            ):
                 wanted_secs.add("11.2")
 
             if wanted_secs:
@@ -168,9 +171,9 @@ async def search_documents(
                 ).scalars().all()
                 for row in ref_rows:
                     if row.id not in scored:
-                        scored[row.id] = {"row": row, "score": max(0.45, top_score - 0.12)}
+                        scored[row.id] = {"row": row, "score": max(0.55, top_score - 0.08)}
                     else:
-                        scored[row.id]["score"] += 0.06
+                        scored[row.id]["score"] += 0.08
 
     ranked = sorted(scored.values(), key=lambda e: e["score"], reverse=True)[:k]
     return [

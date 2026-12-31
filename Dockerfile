@@ -16,6 +16,7 @@ RUN python -c "from fastembed import TextEmbedding; TextEmbedding('sentence-tran
     && chmod -R a+rX /opt/fastembed
 
 COPY --chown=app:app . .
+RUN mkdir -p /app/intellihr_data/uploads /app/intellihr_data/receipts && chown -R app:app /app/intellihr_data
 USER app
 
 EXPOSE 8000

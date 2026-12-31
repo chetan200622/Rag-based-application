@@ -53,6 +53,7 @@ def verify_answer_function(state: State) -> str:
 
     if verification in (
         "unavailable",
+        "out_of_domain",
         "tool_grounded",
         "eligibility_grounded",
         "action_grounded",

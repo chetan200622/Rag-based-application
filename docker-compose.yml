@@ -25,13 +25,17 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/ai_db
       GROQ_API_KEY: ${GROQ_API_KEY:?Set GROQ_API_KEY in a .env file}
-      SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+      GROQ_PRIMARY_MODEL: ${GROQ_PRIMARY_MODEL:-}
+      GROQ_FALLBACK_MODEL: ${GROQ_FALLBACK_MODEL:-openai/gpt-oss-20b}
+      SECRET_KEY: ${SECRET_KEY:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       SEED_DEMO_USERS: ${SEED_DEMO_USERS:-false}
       DEMO_PASSWORD: ${DEMO_PASSWORD:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       ADMIN_NAME: ${ADMIN_NAME:-HR Admin}
-      ALLOW_SIGNUP: ${ALLOW_SIGNUP:-true}
+      ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
       APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Kolkata}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
@@ -42,8 +46,13 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    volumes:
+      - policy_uploads:/app/intellihr_data/uploads
+      - receipt_uploads:/app/intellihr_data/receipts
     ports:
       - "8000:8000"
 
 volumes:
   pgdata:
+  policy_uploads:
+  receipt_uploads:

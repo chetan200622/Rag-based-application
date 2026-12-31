@@ -1,0 +1,14 @@
+.venv/
+venv/
+enterprisenv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+backups/
+*.zip
+*.db
+.git/
+docs/
+trial.ipynb
+roadmap.md

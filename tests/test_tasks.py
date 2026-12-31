@@ -36,14 +36,21 @@ async def test_assign_by_fuzzy_name_and_typo(people):
 
 async def test_department_broadcast_and_everyone(people):
     from db.task_repository import TaskError, assign_tasks
+    from db.user_repository import update_user
+
+    # Link eng1 & eng2 as mgr's actual direct reports per Phase 2A RBAC.
+    await update_user(people.eng1.id, allow_structural_change=True, manager_id=people.mgr.employee_id)
+    await update_user(people.eng2.id, allow_structural_change=True, manager_id=people.mgr.employee_id)
 
     dept = people.mgr.department
-    res = await assign_tasks(people.mgr, title="Sprint review", department=dept)  # manager -> own team
+    res = await assign_tasks(people.mgr, title="Sprint review", department=dept)  # manager -> own direct team
     assert {t["assigned_to"]["id"] for t in res["tasks"]} == {people.mgr.id, people.eng1.id, people.eng2.id}
     with pytest.raises(TaskError):
         await assign_tasks(people.mgr, title="x", department="everyone")  # company-wide is HR only
     with pytest.raises(TaskError):
         await assign_tasks(people.mgr, title="x", department=people.des.department)  # not their team
+    with pytest.raises(TaskError):
+        await assign_tasks(people.mgr, title="x", assignees=[people.des.employee_id])  # unrelated employee blocked
     everyone = await assign_tasks(people.hr, title="Security training", department="everyone")
     assert everyone["count"] >= 5
 

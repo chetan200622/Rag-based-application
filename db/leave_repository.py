@@ -18,6 +18,7 @@ from core.leave_policy import compute_initial_leave_entitlements
 from core.timeutil import reference_today
 from db.models import (
     AuditLog,
+    Department,
     EMPLOYMENT_STATUSES,
     EMPLOYMENT_TYPES,
     LEAVE_REQUEST_STATUSES,
@@ -55,6 +56,13 @@ _LEAVE_TYPE_ALIASES = {
     "unpaid": "LWP",
     "leave without pay": "LWP",
     "leave_without_pay": "LWP",
+    "co": "CO",
+    "comp off": "CO",
+    "compoff": "CO",
+    "comp_off": "CO",
+    "compensatory off": "CO",
+    "compensatory leave": "CO",
+    "compensatory": "CO",
 }
 
 
@@ -107,14 +115,30 @@ def serialize_leave_request(
     *,
     employee_name: Optional[str] = None,
     manager_name: Optional[str] = None,
+    department_name: Optional[str] = None,
+    hr_approver_name: Optional[str] = None,
+    admin_approver_name: Optional[str] = None,
+    current_reviewer_id: Optional[str] = None,
+    current_reviewer_name: Optional[str] = None,
+    current_reviewer_role: Optional[str] = None,
+    is_blocked: bool = False,
+    blocked_reason: Optional[str] = None,
+    actionable_by_me: bool = False,
 ) -> Dict[str, Any]:
     return {
         "id": r.id,
         "request_id": r.request_id,
         "employee_id": r.employee_id,
         "employee_name": employee_name,
+        "applicant_role": getattr(r, "applicant_role", None),
+        "department_id": getattr(r, "department_id", None),
+        "department_name": department_name,
         "manager_id": r.manager_id,
         "manager_name": manager_name,
+        "hr_approver_id": getattr(r, "hr_approver_id", None),
+        "hr_approver_name": hr_approver_name,
+        "admin_approver_id": getattr(r, "admin_approver_id", None),
+        "admin_approver_name": admin_approver_name,
         "leave_type": r.leave_type,
         "start_date": r.start_date.isoformat() if r.start_date else None,
         "end_date": r.end_date.isoformat() if r.end_date else None,
@@ -129,10 +153,153 @@ def serialize_leave_request(
         "hr_decision": getattr(r, "hr_decision", None),
         "hr_decided_by": getattr(r, "hr_decided_by", None),
         "hr_remarks": getattr(r, "hr_remarks", None),
+        "admin_decision": getattr(r, "admin_decision", None),
+        "admin_decided_by": getattr(r, "admin_decided_by", None),
+        "admin_remarks": getattr(r, "admin_remarks", None),
+        "current_reviewer_id": current_reviewer_id,
+        "current_reviewer_name": current_reviewer_name,
+        "current_reviewer_role": current_reviewer_role,
+        "is_blocked": bool(is_blocked),
+        "blocked_reason": blocked_reason,
+        "actionable_by_me": bool(actionable_by_me),
         "submitted_date": r.submitted_date.isoformat() if r.submitted_date else None,
         "created_at": r.created_at.isoformat() if r.created_at else None,
         "updated_at": r.updated_at.isoformat() if r.updated_at else None,
     }
+
+
+async def enrich_leave_requests(
+    session: AsyncSession,
+    rows: List[LeaveRequest],
+    *,
+    actor_row: Optional[User] = None,
+    assigned_dept_ids: Optional[set[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Attach department names, reviewer identities, blocked-reviewer status, and actionable flags."""
+    if not rows:
+        return []
+
+    eids = set()
+    dept_ids = set()
+    for r in rows:
+        eids.add(r.employee_id)
+        for col in (r.manager_id, getattr(r, "hr_approver_id", None), getattr(r, "admin_approver_id", None)):
+            if col:
+                eids.add(col)
+        if getattr(r, "department_id", None):
+            dept_ids.add(r.department_id)
+
+    users_by_eid: Dict[str, User] = {}
+    if eids:
+        urows = (await session.execute(select(User).where(User.employee_id.in_(eids)))).scalars().all()
+        users_by_eid = {u.employee_id: u for u in urows}
+
+    depts_by_id: Dict[str, Department] = {}
+    if dept_ids:
+        drows = (await session.execute(select(Department).where(Department.id.in_(dept_ids)))).scalars().all()
+        depts_by_id = {d.id: d for d in drows}
+
+    active_admins = (
+        await session.execute(
+            select(User).where(User.role == "hr_admin", User.is_active.is_(True))
+        )
+    ).scalars().all()
+    default_admin = active_admins[0] if active_admins else None
+
+    actor_depts = assigned_dept_ids if assigned_dept_ids is not None else (
+        await _assigned_dept_ids(session, actor_row) if actor_row else set()
+    )
+
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        emp_u = users_by_eid.get(r.employee_id)
+        mgr_u = users_by_eid.get(r.manager_id) if r.manager_id else None
+        hr_u = users_by_eid.get(r.hr_approver_id) if getattr(r, "hr_approver_id", None) else None
+        adm_u = users_by_eid.get(r.admin_approver_id) if getattr(r, "admin_approver_id", None) else default_admin
+        dept = depts_by_id.get(r.department_id) if getattr(r, "department_id", None) else None
+
+        stage = getattr(r, "approval_stage", None) or "pending_manager"
+        cur_id: Optional[str] = None
+        cur_name: Optional[str] = None
+        cur_role: Optional[str] = None
+        is_blocked = False
+        blocked_reason: Optional[str] = None
+        actionable = False
+
+        if r.status == "pending" or stage.startswith("cancellation_pending"):
+            if stage in ("pending_manager", "cancellation_pending_manager"):
+                cur_role = "manager"
+                if mgr_u:
+                    cur_id, cur_name = mgr_u.employee_id, mgr_u.name
+                    if not mgr_u.is_active or mgr_u.employment_status == "inactive":
+                        is_blocked = True
+                        blocked_reason = f"Assigned reporting manager {mgr_u.name} ({mgr_u.employee_id}) is inactive or suspended."
+                else:
+                    is_blocked = True
+                    blocked_reason = "No assigned reporting manager is available to review this request."
+            elif stage in ("pending_dept_hr", "pending_hr", "cancellation_pending_dept_hr"):
+                cur_role = "dept_hr"
+                if hr_u:
+                    cur_id, cur_name = hr_u.employee_id, hr_u.name
+                    if not hr_u.is_active or hr_u.employment_status == "inactive":
+                        is_blocked = True
+                        blocked_reason = f"Assigned Department HR {hr_u.name} ({hr_u.employee_id}) is inactive or suspended."
+                else:
+                    is_blocked = True
+                    blocked_reason = "Assigned Department HR reviewer is missing or inactive."
+            elif stage in ("pending_hr_admin", "cancellation_pending_hr_admin"):
+                cur_role = "hr_admin"
+                if adm_u:
+                    cur_id, cur_name = adm_u.employee_id, adm_u.name
+                    if not adm_u.is_active or adm_u.employment_status == "inactive":
+                        is_blocked = True
+                        blocked_reason = f"Assigned HR Admin {adm_u.name} ({adm_u.employee_id}) is inactive or unavailable."
+                else:
+                    is_blocked = True
+                    blocked_reason = "No active HR Admin is available to review this request."
+
+            if actor_row and not is_blocked and r.employee_id != actor_row.employee_id:
+                if (
+                    stage in ("pending_manager", "cancellation_pending_manager")
+                    and actor_row.role == "manager"
+                    and actor_row.employee_id == r.manager_id
+                ):
+                    actionable = True
+                elif (
+                    stage in ("pending_dept_hr", "pending_hr", "cancellation_pending_dept_hr")
+                    and actor_row.role == "dept_hr"
+                    and getattr(r, "manager_decided_by", None) != actor_row.employee_id
+                    and (
+                        getattr(r, "hr_approver_id", None) == actor_row.employee_id
+                        or (getattr(r, "department_id", None) and r.department_id in actor_depts)
+                    )
+                ):
+                    actionable = True
+                elif (
+                    stage in ("pending_hr_admin", "cancellation_pending_hr_admin")
+                    and actor_row.role == "hr_admin"
+                    and getattr(r, "manager_decided_by", None) != actor_row.employee_id
+                    and getattr(r, "hr_decided_by", None) != actor_row.employee_id
+                ):
+                    actionable = True
+
+        out.append(
+            serialize_leave_request(
+                r,
+                employee_name=emp_u.name if emp_u else None,
+                manager_name=mgr_u.name if mgr_u else None,
+                department_name=dept.name if dept else (emp_u.department if emp_u else None),
+                hr_approver_name=hr_u.name if hr_u else None,
+                admin_approver_name=adm_u.name if adm_u else None,
+                current_reviewer_id=cur_id,
+                current_reviewer_name=cur_name,
+                current_reviewer_role=cur_role,
+                is_blocked=is_blocked,
+                blocked_reason=blocked_reason,
+                actionable_by_me=actionable,
+            )
+        )
+    return out
 
 
 def _full_hr_profile(u: User, manager: Optional[User] = None) -> Dict[str, Any]:
@@ -141,6 +308,7 @@ def _full_hr_profile(u: User, manager: Optional[User] = None) -> Dict[str, Any]:
         "name": u.name,
         "email": u.email,
         "role": u.role,
+        "department_id": getattr(u, "department_id", None),
         "department": u.department,
         "designation": u.job_title,
         "office": u.office or None,
@@ -164,6 +332,20 @@ def _directory_profile(u: User, *, include_email: bool = False) -> Dict[str, Any
     if include_email:
         out["email"] = u.email
     return out
+
+
+async def _assigned_dept_ids(session: AsyncSession, actor_row: User) -> set[str]:
+    if actor_row.role != "dept_hr":
+        return set()
+    rows = (
+        await session.execute(
+            select(Department.id).where(
+                Department.hr_user_id == actor_row.id,
+                Department.is_active.is_(True),
+            )
+        )
+    ).scalars().all()
+    return set(rows)
 
 
 async def _resolve_authorized_target(
@@ -218,7 +400,37 @@ async def _resolve_authorized_target(
             }
         return None, {"error": f"No direct report matching '{employee_ref}' was found."}
 
-    # HR scope
+    if actor_row.role == "dept_hr":
+        assigned_depts = await _assigned_dept_ids(session, actor_row)
+        if match:
+            if match.id != actor_row.id and (
+                not match.department_id or match.department_id not in assigned_depts
+            ):
+                return None, {
+                    "error": f"Unauthorized: Department HR can only access {purpose} within assigned departments.",
+                    "unauthorized": True,
+                }
+            return match, None
+        if candidates:
+            authorized_cands = [
+                c
+                for c in candidates
+                if c.id == actor_row.id or (c.department_id and c.department_id in assigned_depts)
+            ]
+            if len(authorized_cands) == 1:
+                return authorized_cands[0], None
+            if authorized_cands:
+                return None, {
+                    "error": "Multiple department employees match. Please specify which employee you meant.",
+                    "candidates": [user_brief(c) for c in authorized_cands],
+                }
+            return None, {
+                "error": f"Unauthorized: Department HR can only access {purpose} within assigned departments.",
+                "unauthorized": True,
+            }
+        return None, {"error": f"No employee matching '{employee_ref}' was found in your assigned departments."}
+
+    # HR Admin scope (org-wide)
     if match:
         return match, None
     if candidates:
@@ -278,15 +490,17 @@ async def read_employee_profile(actor: User, employee: Optional[str] = None) -> 
                 return {"error": f"Employee '{employee}' not found."}
             target = match
 
+        assigned_depts = await _assigned_dept_ids(session, actor_row)
         is_authorized_full = (
             target.id == actor_row.id
-            or actor_row.role == "hr"
+            or actor_row.role == "hr_admin"
+            or (actor_row.role == "dept_hr" and bool(target.department_id and target.department_id in assigned_depts))
             or (actor_row.role == "manager" and target.manager_id == actor_row.employee_id)
         )
         if not is_authorized_full:
             return {
                 "scope": "public_directory_only",
-                "employee": _directory_profile(target, include_email=(actor_row.role == "manager")),
+                "employee": _directory_profile(target, include_email=False),
                 "notice": (
                     "Only basic directory information is shown. Private HR details "
                     "(joining date, probation status, employment status, manager) are restricted."
@@ -420,9 +634,24 @@ async def read_leave_requests(
             ).scalar_one_or_none()
             if not req:
                 return {"count": 0, "requests": [], "message": f"Leave request '{rid}' not found."}
+            assigned_depts = await _assigned_dept_ids(session, actor_row)
+            target_owner_dept = None
+            if actor_row.role == "dept_hr":
+                target_owner_dept = (
+                    await session.execute(
+                        select(User.department_id).where(User.employee_id == req.employee_id)
+                    )
+                ).scalar_one_or_none()
             allowed = (
                 req.employee_id == actor_row.employee_id
-                or actor_row.role == "hr"
+                or actor_row.role == "hr_admin"
+                or (
+                    actor_row.role == "dept_hr"
+                    and (
+                        (req.department_id and req.department_id in assigned_depts)
+                        or (target_owner_dept and target_owner_dept in assigned_depts)
+                    )
+                )
                 or (
                     actor_row.role == "manager"
                     and (
@@ -463,36 +692,95 @@ async def read_leave_requests(
                 )
             ).scalars().all()
 
-        eids = {r.employee_id for r in rows} | {r.manager_id for r in rows if r.manager_id}
-        names: Dict[str, str] = {}
-        if eids:
-            urows = (await session.execute(select(User).where(User.employee_id.in_(eids)))).scalars().all()
-            names = {u.employee_id: u.name for u in urows}
+        items = await enrich_leave_requests(session, list(rows), actor_row=actor_row)
 
+        note = (
+            "Employees route to their assigned Manager (plus Department HR for EL > 5 working days or LWP). "
+            "Managers route to their Department HR (plus HR Admin for extended leave). "
+            "Department HR routes to HR Admin. HR Admin records leave directly."
+        )
         return {
             "employee_id": target.employee_id,
-            "count": len(rows),
-            "requests": [
-                serialize_leave_request(
-                    r,
-                    employee_name=names.get(r.employee_id),
-                    manager_name=names.get(r.manager_id) if r.manager_id else None,
-                )
-                for r in rows
-            ],
-            "approval_policy_note": (
-                "Routine EL, SL, and CL requests are reviewed by the reporting manager; "
-                "EL > 5 working days and LWP require both manager and HR approval per HR-01/HR-11."
-            ),
+            "count": len(items),
+            "requests": items,
+            "approval_policy_note": note,
         }
 
 
 async def read_manager_details(actor: User) -> Dict[str, Any]:
-    """Retrieve the authenticated employee's assigned reporting manager."""
+    """Retrieve the authenticated user's designated first-level approver / reporting manager."""
     async with get_session() as session:
         actor_row = await session.get(User, actor.id)
         if not actor_row:
             return {"error": "Authenticated user not found."}
+
+        if actor_row.role == "hr_admin":
+            return {
+                "assigned": False,
+                "employee_id": actor_row.employee_id,
+                "manager": None,
+                "message": "As HR Admin, you do not have a reporting manager and record your own leave directly via Record My Leave.",
+                "approval_note": "HR Admin uses Record My Leave (audited direct recording).",
+            }
+
+        if actor_row.role == "dept_hr":
+            adm = (
+                await session.execute(
+                    select(User)
+                    .where(User.role == "hr_admin", User.is_active.is_(True))
+                    .order_by(User.created_at.asc())
+                    .limit(1)
+                )
+            ).scalars().first()
+            if not adm:
+                return {
+                    "assigned": False,
+                    "employee_id": actor_row.employee_id,
+                    "manager": None,
+                    "message": "No active HR Admin is available to review your leave requests.",
+                }
+            return {
+                "assigned": True,
+                "employee_id": actor_row.employee_id,
+                "manager": {
+                    "manager_id": adm.employee_id,
+                    "name": adm.name,
+                    "department": adm.department,
+                    "designation": adm.job_title or "HR Admin",
+                    "office": adm.office or None,
+                    "email": adm.email,
+                    "role": adm.role,
+                },
+                "approval_note": "Department HR leave requests are reviewed and finalized by HR Admin.",
+            }
+
+        if actor_row.role == "manager":
+            if actor_row.department_id:
+                dept = await session.get(Department, actor_row.department_id)
+                if dept and dept.hr_user_id:
+                    hr_u = await session.get(User, dept.hr_user_id)
+                    if hr_u:
+                        return {
+                            "assigned": True,
+                            "employee_id": actor_row.employee_id,
+                            "manager": {
+                                "manager_id": hr_u.employee_id,
+                                "name": hr_u.name,
+                                "department": dept.name,
+                                "designation": hr_u.job_title or "Department HR",
+                                "office": hr_u.office or None,
+                                "email": hr_u.email,
+                                "role": hr_u.role,
+                            },
+                            "approval_note": "Manager routine leave is reviewed by your Department HR; EL > 5 working days and LWP advance to HR Admin.",
+                        }
+            return {
+                "assigned": False,
+                "employee_id": actor_row.employee_id,
+                "manager": None,
+                "message": "No active Department HR is currently assigned to your department.",
+            }
+
         if not actor_row.manager_id:
             return {
                 "assigned": False,
@@ -520,10 +808,11 @@ async def read_manager_details(actor: User) -> Dict[str, Any]:
                 "designation": mgr.job_title,
                 "office": mgr.office or None,
                 "email": mgr.email,
+                "role": mgr.role,
             },
             "approval_note": (
-                "Your reporting manager approves routine leave requests. Per HR-01/HR-11, "
-                "EL longer than 5 working days and LWP require both manager and HR approval."
+                "Your reporting manager approves routine leave requests. "
+                "EL longer than 5 working days and LWP require both your reporting manager and Department HR."
             ),
         }
 
@@ -537,18 +826,52 @@ async def read_team_members(
     """Retrieve direct reports (for managers) or filtered employees (for HR)."""
     async with get_session() as session:
         actor_row = await session.get(User, actor.id)
-        if actor_row.role not in ("manager", "hr"):
+        if actor_row.role not in ("manager", "dept_hr", "hr_admin"):
             return {
-                "error": "Unauthorized: only managers and HR can view team member reports.",
+                "error": "Unauthorized: only managers, Department HR, and HR Admin can view team member reports.",
                 "unauthorized": True,
             }
+
+        dep_clean = (department or "").strip()
+        if dep_clean.lower() in ("me", "my", "mine", "myself", "self", "my team", "own"):
+            dep_clean = ""
 
         stmt = select(User).where(User.is_active.is_(True))
         if actor_row.role == "manager":
             # Strictly use actual manager_id reporting links, never department matching.
             stmt = stmt.where(User.manager_id == actor_row.employee_id)
-        if department:
-            stmt = stmt.where(func.lower(User.department) == department.strip().lower())
+        elif actor_row.role == "dept_hr":
+            assigned_depts = await _assigned_dept_ids(session, actor_row)
+            if not assigned_depts:
+                if dep_clean:
+                    return {
+                        "error": f"Unauthorized: Department '{dep_clean}' is not assigned to you.",
+                        "unauthorized": True,
+                    }
+                return {
+                    "scope": "department_employees",
+                    "manager_id": None,
+                    "count": 0,
+                    "team_members": [],
+                }
+            if dep_clean:
+                matched_dept = (
+                    await session.execute(
+                        select(Department.id).where(
+                            func.lower(Department.name) == dep_clean.lower(),
+                            Department.is_active.is_(True),
+                        )
+                    )
+                ).scalar_one_or_none()
+                if not matched_dept or matched_dept not in assigned_depts:
+                    return {
+                        "error": f"Unauthorized: Department '{dep_clean}' is not assigned to you.",
+                        "unauthorized": True,
+                    }
+            stmt = stmt.where(User.department_id.in_(assigned_depts))
+
+        if dep_clean and actor_row.role != "manager":
+            stmt = stmt.where(func.lower(User.department) == dep_clean.lower())
 
         rows = list((await session.execute(stmt.order_by(User.employee_id))).scalars().all())
 
@@ -566,8 +889,13 @@ async def read_team_members(
             mrows = (await session.execute(select(User).where(User.employee_id.in_(mgr_ids)))).scalars().all()
             mgr_map = {m.employee_id: m for m in mrows}
 
+        scope_lbl = (
+            "all_employees"
+            if actor_row.role == "hr_admin"
+            else ("department_employees" if actor_row.role == "dept_hr" else "direct_reports")
+        )
         return {
-            "scope": "all_employees" if actor_row.role == "hr" else "direct_reports",
+            "scope": scope_lbl,
             "manager_id": actor_row.employee_id if actor_row.role == "manager" else None,
             "count": len(rows),
             "team_members": [_full_hr_profile(u, mgr_map.get(u.manager_id)) for u in rows],
@@ -582,8 +910,9 @@ async def read_team_leave_requests(
     leave_type: Optional[str] = None,
     start_from: Optional[date] = None,
     end_to: Optional[date] = None,
+    actionable_only: bool = False,
 ) -> Dict[str, Any]:
-    """Read leave requests for direct reports / assigned approver (manager) or all (HR)."""
+    """Read leave requests within caller's authorization scope with actionable & blocked metadata."""
     st = normalize_request_status(status)
     ltype = normalize_leave_type(leave_type, allow_lwp=True)
     if start_from and end_to and start_from > end_to:
@@ -591,9 +920,9 @@ async def read_team_leave_requests(
 
     async with get_session() as session:
         actor_row = await session.get(User, actor.id)
-        if actor_row.role not in ("manager", "hr"):
+        if actor_row.role not in ("manager", "dept_hr", "hr_admin"):
             return {
-                "error": "Unauthorized: only managers and HR can access team leave requests.",
+                "error": "Unauthorized: only managers, Department HR, and HR Admin can access team leave requests.",
                 "unauthorized": True,
             }
 
@@ -607,6 +936,7 @@ async def read_team_leave_requests(
             target_emp_id = target.employee_id
 
         stmt = select(LeaveRequest)
+        assigned_depts: set[str] = set()
         if actor_row.role == "manager":
             report_eids = list(
                 (
@@ -624,6 +954,31 @@ async def read_team_leave_requests(
                 )
             else:
                 stmt = stmt.where(LeaveRequest.manager_id == actor_row.employee_id)
+        elif actor_row.role == "dept_hr":
+            assigned_depts = await _assigned_dept_ids(session, actor_row)
+            if not assigned_depts:
+                return {
+                    "scope": "department_requests",
+                    "count": 0,
+                    "queue_counts": {
+                        "actionable_pending": 0,
+                        "blocked_pending": 0,
+                        "pending_cancellations": 0,
+                        "total": 0,
+                    },
+                    "requests": [],
+                }
+            dept_eids = list(
+                (
+                    await session.execute(
+                        select(User.employee_id).where(User.department_id.in_(assigned_depts))
+                    )
+                ).scalars().all()
+            )
+            conds = [LeaveRequest.department_id.in_(assigned_depts)]
+            if dept_eids:
+                conds.append(LeaveRequest.employee_id.in_(dept_eids))
+            stmt = stmt.where(or_(*conds))
 
         if target_emp_id:
             stmt = stmt.where(LeaveRequest.employee_id == target_emp_id)
@@ -642,23 +997,31 @@ async def read_team_leave_requests(
             )
         ).scalars().all()
 
-        eids = {r.employee_id for r in rows} | {r.manager_id for r in rows if r.manager_id}
-        names: Dict[str, str] = {}
-        if eids:
-            urows = (await session.execute(select(User).where(User.employee_id.in_(eids)))).scalars().all()
-            names = {u.employee_id: u.name for u in urows}
+        items = await enrich_leave_requests(
+            session, list(rows), actor_row=actor_row, assigned_dept_ids=assigned_depts
+        )
+        queue_counts = {
+            "actionable_pending": sum(1 for it in items if it["actionable_by_me"]),
+            "blocked_pending": sum(1 for it in items if it["is_blocked"]),
+            "pending_cancellations": sum(
+                1
+                for it in items
+                if it["actionable_by_me"] and (it["approval_stage"] or "").startswith("cancellation_pending")
+            ),
+            "total": len(items),
+        }
+        if actionable_only:
+            items = [it for it in items if it["actionable_by_me"]]
 
         return {
-            "scope": "all_requests" if actor_row.role == "hr" else "team_requests",
-            "count": len(rows),
-            "requests": [
-                serialize_leave_request(
-                    r,
-                    employee_name=names.get(r.employee_id),
-                    manager_name=names.get(r.manager_id) if r.manager_id else None,
-                )
-                for r in rows
-            ],
+            "scope": (
+                "all_requests"
+                if actor_row.role == "hr_admin"
+                else ("department_requests" if actor_row.role == "dept_hr" else "team_requests")
+            ),
+            "count": len(items),
+            "queue_counts": queue_counts,
+            "requests": items,
         }
 
 
@@ -769,6 +1132,7 @@ async def onboard_employee(
     probation_status: Optional[str] = None,
     manager_id: Optional[str] = None,
     department: Optional[str] = None,
+    department_id: Optional[str] = None,
     job_title: Optional[str] = None,
     office: Optional[str] = None,
     remote_compatible: Optional[bool] = None,
@@ -776,57 +1140,52 @@ async def onboard_employee(
     as_of: Optional[date] = None,
     custom_balances: Optional[Dict[str, Dict[str, Optional[float]]]] = None,
 ) -> Dict[str, Any]:
-    """HR-only onboarding workflow: sets employment details and initializes leave balances."""
-    if actor.role != "hr":
-        raise LeaveError("Only HR administrators can onboard employees.")
+    """HR Admin or assigned Department HR onboarding workflow: configures details & initializes balances."""
+    if actor.role not in ("hr_admin", "dept_hr"):
+        raise LeaveError("Only HR Admin or assigned Department HR can onboard employees.")
     if employment_type not in EMPLOYMENT_TYPES:
         raise LeaveError(f"employment_type must be one of {EMPLOYMENT_TYPES}")
-    if employment_status not in EMPLOYMENT_STATUSES or employment_status == "pending_onboarding":
-        raise LeaveError("employment_status must be one of: probation, confirmed, not_applicable, inactive")
+    if employment_status not in EMPLOYMENT_STATUSES or employment_status in ("pending_onboarding", "inactive"):
+        raise LeaveError("employment_status must be one of: probation, confirmed, not_applicable")
     resolved_prob = probation_status or derive_probation_status(employment_type, employment_status)
     if resolved_prob not in PROBATION_STATUSES:
         raise LeaveError(f"probation_status must be one of {PROBATION_STATUSES}")
 
     async with get_session() as session:
-        peek = (
-            await session.execute(select(User.role).where(User.id == target_user_id))
-        ).first()
-        if not peek:
-            raise LeaveError("Employee account not found.")
-        if peek[0] == "hr" and employment_status == "inactive":
-            await session.execute(
-                select(User.id)
-                .where(User.role == "hr", User.is_active.is_(True))
-                .order_by(User.id)
-                .with_for_update()
-            )
         res = await session.execute(
             select(User).where(User.id == target_user_id).with_for_update()
         )
         user = res.scalar_one_or_none()
         if not user:
             raise LeaveError("Employee account not found.")
+        if user.role == "hr_admin":
+            raise LeaveError("Unauthorized: HR Admin cannot be onboarded through employee onboarding.")
 
-        if employment_status == "inactive":
-            if user.id == actor.id:
-                raise LeaveError("You can't deactivate your own account.")
-            if is_initial_hr_admin(user):
-                raise LeaveError("The initial HR Admin account cannot be deactivated.")
-            if user.role == "hr":
-                if not is_initial_hr_admin(actor):
-                    raise LeaveError(
-                        "Unauthorized: only the initial HR Admin can deactivate another HR account."
-                    )
-                hr_ids = (
-                    await session.execute(
-                        select(User.id)
-                        .where(User.role == "hr", User.is_active.is_(True))
-                        .order_by(User.id)
-                        .with_for_update()
-                    )
-                ).scalars().all()
-                if not [uid for uid in hr_ids if uid != user.id]:
-                    raise LeaveError("Cannot deactivate the last active HR Admin.")
+        # Resolve operational Department
+        dept_row: Optional[Department] = None
+        if department_id and department_id.strip():
+            dept_row = await session.get(Department, department_id.strip())
+        elif department and department.strip():
+            dept_row = (
+                await session.execute(
+                    select(Department).where(func.lower(Department.name) == department.strip().lower())
+                )
+            ).scalar_one_or_none()
+        elif user.department_id:
+            dept_row = await session.get(Department, user.department_id)
+
+        if user.role in ("manager", "employee"):
+            if not dept_row or not dept_row.is_active:
+                raise LeaveError("A valid active department is required for manager/employee onboarding.")
+            if not dept_row.hr_user_id:
+                raise LeaveError(f"Department '{dept_row.name}' has no assigned Department HR yet.")
+            hr_row = await session.get(User, dept_row.hr_user_id)
+            if not hr_row or not hr_row.is_active:
+                raise LeaveError(f"Department '{dept_row.name}' does not have an active Department HR.")
+            if actor.role == "dept_hr" and dept_row.hr_user_id != actor.id:
+                raise LeaveError("Unauthorized: Department HR can only onboard employees in assigned departments.")
+        elif actor.role == "dept_hr":
+            raise LeaveError("Unauthorized: Department HR cannot onboard HR accounts.")
 
         tracked = (
             "joining_date",
@@ -834,6 +1193,7 @@ async def onboard_employee(
             "employment_status",
             "probation_status",
             "manager_id",
+            "department_id",
             "department",
             "job_title",
             "office",
@@ -842,26 +1202,30 @@ async def onboard_employee(
         )
         before_vals = {f: getattr(user, f) for f in tracked}
 
-        if manager_id is not None:
-            mgr_eid = manager_id.strip() if manager_id else None
-            if mgr_eid:
-                if mgr_eid == user.employee_id:
-                    raise LeaveError("An employee cannot be their own manager.")
-                mgr = (await session.execute(select(User).where(User.employee_id == mgr_eid))).scalar_one_or_none()
-                if not mgr or not mgr.is_active:
-                    raise LeaveError(f"Assigned manager '{mgr_eid}' was not found or is inactive.")
-                user.manager_id = mgr_eid
-            else:
-                user.manager_id = None
+        if user.role == "employee":
+            mgr_eid = (manager_id or "").strip()
+            if not mgr_eid:
+                raise LeaveError("An eligible active same-department reporting manager is required.")
+            if mgr_eid == user.employee_id:
+                raise LeaveError("An employee cannot be their own manager.")
+            mgr = (await session.execute(select(User).where(User.employee_id == mgr_eid))).scalar_one_or_none()
+            if not mgr or not mgr.is_active:
+                raise LeaveError(f"Assigned manager '{mgr_eid}' was not found or is inactive.")
+            if mgr.role != "manager":
+                raise LeaveError("HR Admin and Department HR cannot be assigned as reporting managers.")
+            if dept_row and mgr.department_id != dept_row.id:
+                raise LeaveError("Reporting manager must belong to the same department.")
+            user.manager_id = mgr.employee_id
+        elif manager_id:
+            raise LeaveError(f"Users with role '{user.role}' cannot be assigned a reporting manager.")
 
         user.joining_date = joining_date
         user.employment_type = employment_type
         user.employment_status = employment_status
         user.probation_status = resolved_prob
-        if employment_status == "inactive":
-            user.is_active = False
-        if department is not None and department.strip():
-            user.department = department.strip()
+        if dept_row:
+            user.department_id = dept_row.id
+            user.department = dept_row.name
         if job_title is not None:
             user.job_title = job_title.strip()
         if office is not None:
@@ -891,6 +1255,9 @@ async def onboard_employee(
             AuditLog(
                 actor_user_id=actor.id,
                 target_user_id=user.id,
+                target_department_id=user.department_id,
+                entity_type="user",
+                entity_id=user.id,
                 action="user_onboarded",
                 changes=changes,
             )
@@ -903,6 +1270,8 @@ async def onboard_employee(
             "employment_status": user.employment_status,
             "probation_status": user.probation_status,
             "manager_id": user.manager_id,
+            "department_id": user.department_id,
+            "department": user.department,
             "joining_date": user.joining_date.isoformat(),
             "office": user.office,
             "balances": [serialize_balance(b) for b in balances],

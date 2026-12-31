@@ -15,7 +15,9 @@ class Settings(BaseSettings):
 
     # LLM
     groq_api_key: str = ""
-    groq_model: str = "openai/gpt-oss-20b"
+    groq_model: str = "openai/gpt-oss-120b"
+    groq_primary_model: str = ""
+    groq_fallback_model: str = "openai/gpt-oss-20b"
 
     # Embeddings
     #   fastembed    -> ONNX runtime, ~150MB RAM, no PyTorch. Use this for free hosting.
@@ -44,13 +46,14 @@ class Settings(BaseSettings):
     # Set SECRET_KEY in production. If unset, a random key is generated at boot,
     # which means everyone is logged out whenever the server restarts.
     secret_key: str = ""
+    google_client_id: str = ""
     access_token_hours: int = 24 * 7
-    allow_signup: bool = True  # self-registration creates an `employee`
+    allow_signup: bool = False  # public self-registration is disabled (admin/HR-created accounts only)
 
-    # Demo accounts are opt-in and require an explicitly configured password.
+    # Demo accounts are disabled on startup; optional manual demo script only.
     seed_demo_users: bool = False
     demo_password: str = ""
-    admin_email: str = ""  # optional: create this HR admin on first boot
+    admin_email: str = ""  # required for initial HR Admin creation on boot
     admin_password: str = ""
     admin_name: str = "HR Admin"
 
@@ -95,6 +98,15 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> List[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()] or ["*"]
+
+    @property
+    def primary_llm_model(self) -> str:
+        return (self.groq_primary_model or self.groq_model or "openai/gpt-oss-120b").strip()
+
+    @property
+    def fallback_llm_model(self) -> str:
+        fb = (self.groq_fallback_model or "").strip()
+        return fb if fb and fb != self.primary_llm_model else ""
 
     @property
     def jwt_secret(self) -> str:

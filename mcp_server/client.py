@@ -22,10 +22,10 @@ from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.logging_config import logger
-from core.llm import get_llm, invoke_with_backoff
+from core.llm import get_llm, invoke_llm_structured
 from core.text_processing import stem_tokens, stem_word
 from core.timeutil import describe_today, today_local
-from mcp_server.server import WRITE_TOOLS, mcp
+from mcp_server.server import LEAVE_WRITE_TOOLS, WRITE_TOOLS, mcp
 
 _HIDDEN_PARAMS = {"actor_id", "confirmation_id"}
 
@@ -71,35 +71,41 @@ _ROUTING_PROMPT = ChatPromptTemplate.from_messages(
     [
         (
             "system",
-            "You are the tool-planning step of IntelliHR, an enterprise HR & task assistant.\n"
-            "Select the minimal list of MCP tool calls (1 to {max_tools}) needed to answer the user's request.\n\n"
-            "Today is {today}. The signed-in user is {user_name} (employee id "
-            "{user_eid}, role: {user_role}). 'me'/'my'/'I' always refer to this user.\n\n"
-            "Available tools:\n{tool_catalog}\n\n"
-            "Tool planning rules:\n"
-            "- Use multiple read tools in `calls` whenever the user asks multiple questions in one message "
-            "(e.g. 'Am I on probation and how many earned leaves do I have?' -> "
-            "[get_employee_profile(), get_leave_balance(leave_type='EL')]; "
-            "'Show my pending tasks and earned leave balance' -> "
-            "[query_tasks(status='todo'), get_leave_balance(leave_type='EL')]; "
-            "'Show my leave balance and pending leave requests' -> "
-            "[get_leave_balance(), get_leave_requests(status='pending')]).\n"
-            "- Write tools (assign_task, update_task) may ONLY be planned as a single-item plan.\n"
-            "- Employee profile ('employee ID', 'when did I join', 'am I on probation', 'department/office', "
-            "'employment status', 'my profile', or colleague lookup) -> get_employee_profile.\n"
-            "- Leave balance ('leaves/earned/sick/casual remaining/available/reserved') -> get_leave_balance "
-            "(pass leave_type='EL'|'SL'|'CL' if specified; pass `employee` ONLY if another person is named).\n"
-            "- Own leave requests ('leave requests', 'LV-27001', 'approved/rejected') -> get_leave_requests.\n"
-            "- Reporting manager ('who is my reporting manager') -> get_manager_details.\n"
-            "- Manager/HR team queries ('who reports to me', 'team members') -> get_team_members (omit `employee` for own team).\n"
-            "- Manager/HR team leave requests -> get_team_leave_requests.\n"
-            "- Directory list -> list_employees. Tasks -> assign_task / query_tasks / update_task.\n"
-            "- Set `depends_on_previous: true` ONLY if a later call depends on an earlier call's output.\n"
-            "- Never include `actor_id` in arguments.\n"
-            'Respond with a single JSON object with key "calls": an array of objects, each having '
-            '"tool_name" (string), "arguments" (object), and "depends_on_previous" (boolean).',
+            "You are the tool-planning step of IntelliHR (roles: hr_admin, dept_hr, manager, employee).\n"
+            "Select 1..{max_tools} read tools (or single task write tool) to answer the request.\n"
+            "Today: {today}. Caller: {user_name} ({user_eid}, role={user_role}). 'me'/'my' = this caller.\n\n"
+            "Tools:\n{tool_catalog}\n\n"
+            "Rules:\n"
+            "- Multiple read calls allowed when multiple facts are needed (e.g., 'earned leave and learning allowance' -> call BOTH get_leave_balance and get_allowance_balance; 'my pending requests and tasks to finish' -> call BOTH get_consolidated_requests and query_tasks; 'WFH requests I approved this week and team overdue tasks' -> call BOTH get_consolidated_requests(scope='decided_by_me', categories='wfh', decision='approved', date_range='this_week') and query_tasks(scope='assigned_by_me', overdue=true)).\n"
+            "- Never call write tools (apply_leave, record_admin_leave, approve_leave, reject_leave, cancel_leave, apply_wfh, approve_wfh, reject_wfh, cancel_wfh, submit_comp_off_claim, approve_comp_off_claim, reject_comp_off_claim, cancel_comp_off_claim, request_learning_approval, submit_reimbursement, approve_reimbursement, reject_reimbursement, cancel_reimbursement, create_department, assign_department_hr, update_employee_profile, mark_notifications_read, assign_task, update_task) from this read planner.\n"
+            "- Use get_consolidated_requests for general cross-category requests AND approval/rejection history across Leave, WFH, Comp-off, Learning Approvals & Reimbursements:\n"
+            "  * scope='my_pending' (my outstanding/waiting applications) | 'my_submitted' (all my applications) | 'my_approved_apps' (my applications accepted/approved by others) | 'my_rejected_apps' (my applications rejected)\n"
+            "  * scope='awaiting_my_approval' (requests I can currently approve/reject) | 'team_pending' (my team's / dept's pending requests)\n"
+            "  * scope='decided_by_me' with decision='approved'|'rejected' (historical decisions PERSONALLY made by me as reviewer; includes Stage-1 decisions)\n"
+            "  * scope='pending_combined' (when a reviewer asks generally for 'pending requests' without specifying 'my' vs 'to approve')\n"
+            "  * date_range: today|yesterday|this_week|last_week|this_month|last_month|last_7_days|recent|last_30_days|this_year\n"
+            "  * categories: optional comma-separated subset (leave,wfh,comp_off,learning_approval,reimbursement)\n"
+            "- Use get_employee_profile for identity, probation, department, joining date, status.\n"
+            "- Use get_leave_balance for EL/SL/CL balances (`employee` only if another person is named).\n"
+            "- Use get_allowance_balance for learning allowance entitlement, reserved, utilized, and available INR amounts.\n"
+            "- Use get_reimbursement_requests for personal/team/pending course approvals (LRN-xxxxx) and reimbursement claims (RMB-xxxxx).\n"
+            "- Use get_comp_off_balance for Comp-off (compensatory off) balance, available/reserved/expired days, and expiry dates.\n"
+            "- Use get_comp_off_claims for personal/team/pending approval Comp-off claims (scope='mine'|'approvals'|'team').\n"
+            "- Use get_leave_requests (with request_id if LV-xxxxx given) to check leave status or current reviewer.\n"
+            "- Use get_wfh_eligibility for WFH/remote/hybrid eligibility questions.\n"
+            "- Use get_wfh_usage for weekly WFH days used, pending, or remaining capacity (pass week_of ISO date for next/specific week).\n"
+            "- Use get_wfh_requests for personal/team/pending approval WFH requests (scope='mine'|'approvals'|'team', status, start_date, end_date).\n"
+            "- Use get_manager_details for who approves/handles the caller's own requests.\n"
+            "- Use get_team_members / get_team_leave_requests (omit `department` and `employee` unless a specific department or person is named; set actionable_only=true if 'needs my review/approval').\n"
+            "- Use get_departments for assigned/company departments; get_department_stats for department summaries, headcount, managers, employees, pending leave counts, or comparisons (omit `department` for all authorized, or comma-separated names to compare).\n"
+            "- Use get_upcoming_holidays for office holidays, monthly calendars, next working day, or Hyderabad vs Visakhapatnam differences.\n"
+            "- Use get_audit_logs (HR Admin only) for who created/assigned/updated departments, employees, or leave actions.\n"
+            "- Use get_notifications for inbox/alerts.\n"
+            "- Use query_tasks to answer ANY question about assigned tasks, pending/completed/todo/in-progress tasks, overdue tasks, tasks due today, who assigned a task, or tasks assigned to a team (scope='mine' for caller's tasks, scope='assigned_by_me' for tasks caller assigned to their team, scope='all' for HR Admin/Dept HR; status='todo'|'in_progress'|'done'; overdue=true for overdue; due_from=due_to=today for 'due today'; assigned_to for a specific person).\n"
+            "- Never include actor_id or confirmation_id.\n"
+            'Return JSON: {{"calls": [{{"tool_name": str, "arguments": dict, "depends_on_previous": bool}}]}}.',
         ),
-        ("human", "{history}\n\nCurrent request: {query}"),
+        ("human", "{history}\n\nRequest: {query}"),
     ]
 )
 
@@ -186,6 +192,13 @@ class EnterpriseMCPClient:
                 continue
             if v in (None, "", []):
                 continue
+            if (
+                tool_name in ("get_team_members", "get_team_leave_requests")
+                and k in ("department", "employee")
+                and isinstance(v, str)
+                and v.strip().lower() in ("me", "my", "mine", "myself", "self", "my team")
+            ):
+                continue
             try:
                 cleaned[k] = _coerce_arg(v, allowed_props[k])
             except (ValueError, TypeError):
@@ -201,6 +214,9 @@ class EnterpriseMCPClient:
         for call in raw_calls:
             if call.tool_name not in valid_names:
                 logger.warning(f"Skipping unknown planned tool {call.tool_name!r}")
+                continue
+            if call.tool_name in LEAVE_WRITE_TOOLS:
+                logger.warning(f"Blocking unconfirmed leave write tool {call.tool_name!r} in planner")
                 continue
             cleaned_args = self._validate_arguments(call.tool_name, call.arguments)
             sig = (call.tool_name, json.dumps(cleaned_args, sort_keys=True, default=str))
@@ -301,12 +317,12 @@ class EnterpriseMCPClient:
     ) -> Optional[List[PlannedToolCall]]:
         """Ask the LLM for 1..N MCP tool calls in a single structured call."""
         catalog = await self._load_tool_catalog()
+        catalog = [t for t in catalog if t["name"] not in LEAVE_WRITE_TOOLS]
         catalog_text = "\n".join(f"- {t['name']}({t['params']}): {t['description']}" for t in catalog)
         valid_names = {t["name"] for t in catalog}
 
-        llm = get_llm().with_structured_output(MultiToolPlan, method="json_mode")
-        plan: MultiToolPlan = await invoke_with_backoff(
-            llm,
+        plan: MultiToolPlan = await invoke_llm_structured(
+            MultiToolPlan,
             _ROUTING_PROMPT.format_messages(
                 max_tools=settings.max_mcp_tools_per_turn,
                 today=describe_today(),
@@ -361,8 +377,8 @@ class EnterpriseMCPClient:
             calls.append(PlannedToolCall(tool_name="get_leave_requests", arguments={"request_id": m_req.group(1).upper()}))
 
         # Team queries
-        if (has("team") or "direct report" in low or "reports to me" in low) and not has("task"):
-            if has("leav") or has("request") or has("pending"):
+        if (has("team") or "direct report" in low or "reports to me" in low or "assigned approvals" in low or "awaiting my" in low) and not has("task"):
+            if has("leav") or has("request") or has("pending") or has("approv") or has("awaiting"):
                 args: Dict[str, Any] = {}
                 if has("pending"):
                     args["status"] = "pending"
@@ -370,9 +386,20 @@ class EnterpriseMCPClient:
                     args["status"] = "approved"
                 elif has("reject"):
                     args["status"] = "rejected"
+                if "my approval" in low or "awaiting my" in low or "my review" in low:
+                    args["actionable_only"] = True
+                    args.pop("status", None)
                 calls.append(PlannedToolCall(tool_name="get_team_leave_requests", arguments=args))
             else:
                 calls.append(PlannedToolCall(tool_name="get_team_members", arguments={}))
+
+        # Department queries
+        if has("depart") and ("assigned" in low or "all department" in low or "my department" in low or "departments" in low):
+            calls.append(PlannedToolCall(tool_name="get_departments", arguments={}))
+
+        # Notifications
+        if has("notif") or "unread" in low or "inbox" in low:
+            calls.append(PlannedToolCall(tool_name="get_notifications", arguments={"unread_only": "unread" in low}))
 
         # Reporting manager queries
         if has("manager") or "reports to" in low or "who handles my" in low:
@@ -420,14 +447,23 @@ class EnterpriseMCPClient:
             if has("overdue") or has("late"):
                 args["overdue"] = True
             if has("today"):
-                args["created_from"] = args["created_to"] = today_local().isoformat()
+                if "due" in query.lower() or "complete" in query.lower() or "finish" in query.lower():
+                    args["due_from"] = args["due_to"] = today_local().isoformat()
+                else:
+                    args["created_from"] = args["created_to"] = today_local().isoformat()
             elif has("yesterday"):
                 y = (today_local() - timedelta(days=1)).isoformat()
                 args["created_from"] = args["created_to"] = y
             calls.append(PlannedToolCall(tool_name="query_tasks", arguments=args))
 
         if not calls:
-            calls.append(PlannedToolCall(tool_name="web_search", arguments={"query": query}))
+            ql = query.lower()
+            if "audit" in ql or "history" in ql:
+                calls.append(PlannedToolCall(tool_name="get_audit_logs", arguments={}))
+            elif "holiday" in ql:
+                calls.append(PlannedToolCall(tool_name="get_upcoming_holidays", arguments={}))
+            elif "stat" in ql or ("department" in ql and ("summary" in ql or "count" in ql or "compare" in ql)):
+                calls.append(PlannedToolCall(tool_name="get_department_stats", arguments={}))
 
         return await self.execute_plan(calls, actor)
 

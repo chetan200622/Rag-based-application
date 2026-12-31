@@ -15,6 +15,7 @@ from fastapi.responses import StreamingResponse
 from app.api.schemas import ChatRequest, ChatResponse
 from app.logging_config import logger
 from app.security import get_current_user
+from core.llm import LLMUnavailableError, begin_llm_trace, end_llm_trace
 from db.models import User
 from db.thread_repository import create_thread, get_messages, owns_thread
 from graph.nodes import UI_CARD_TOOLS
@@ -34,6 +35,8 @@ def _actor(user: User) -> Dict[str, str]:
 
 
 def _friendly_chat_error(exc: Exception) -> Tuple[int, str]:
+    if isinstance(exc, LLMUnavailableError):
+        return exc.status_code, str(exc)
     msg = str(exc).lower()
     if "429" in msg or "rate_limit" in msg or "rate limit" in msg or "quota" in msg:
         return 429, "AI assistant request quota or rate limit reached. Please wait a moment and try again."
@@ -67,13 +70,21 @@ async def _prepare(payload: ChatRequest, user: User) -> Tuple[Dict[str, Any], st
 @router.post("/chat", response_model=ChatResponse)
 async def chat(payload: ChatRequest, user: User = Depends(get_current_user)) -> ChatResponse:
     inputs, thread_id = await _prepare(payload, user)
-    logger.info(f"{user.employee_id} asked: {payload.question!r} (thread={thread_id})")
+    logger.info(f"{user.employee_id} (role={user.role}) asked: {payload.question!r} (thread={thread_id})")
+    trace, tok = begin_llm_trace()
     try:
         result = await get_app().ainvoke(inputs)
     except Exception as exc:
         logger.exception("Graph execution failed")
         code, detail = _friendly_chat_error(exc)
         raise HTTPException(code, detail) from exc
+    finally:
+        end_llm_trace(tok)
+        logger.info(
+            f"Chat turn complete employee={user.employee_id} models={trace['models_used']} "
+            f"fallback={trace['fallback_used']} llm_calls={trace['llm_calls']} "
+            f"tokens_in={trace['input_tokens']} tokens_out={trace['output_tokens']}"
+        )
 
     tool_used = result.get("tool_used")
     envelope = result.get("tool_results") or {}
@@ -105,6 +116,7 @@ async def chat_stream(payload: ChatRequest, user: User = Depends(get_current_use
     inputs, thread_id = await _prepare(payload, user)
 
     async def event_stream():
+        trace, tok = begin_llm_trace()
         try:
             yield _sse("thread", {"thread_id": thread_id})
             final_state: dict = {}
@@ -152,6 +164,13 @@ async def chat_stream(payload: ChatRequest, user: User = Depends(get_current_use
             logger.exception("Streaming chat failed")
             _, detail = _friendly_chat_error(exc)
             yield _sse("error", {"detail": detail})
+        finally:
+            end_llm_trace(tok)
+            logger.info(
+                f"Chat stream complete employee={user.employee_id} models={trace['models_used']} "
+                f"fallback={trace['fallback_used']} llm_calls={trace['llm_calls']} "
+                f"tokens_in={trace['input_tokens']} tokens_out={trace['output_tokens']}"
+            )
 
     return StreamingResponse(
         event_stream(),

@@ -242,7 +242,37 @@ def working_days_notice_between(
     return int(res["working_days"])
 
 
-def required_notice_and_approval(leave_type: str, requested_days: Optional[float]) -> Dict[str, Any]:
+def is_extended_leave(leave_type: str, requested_days: Optional[float]) -> bool:
+    """Return True for EL > 5 working days or LWP (extended/two-stage approval)."""
+    lt = (leave_type or "").upper()
+    if lt == "LWP":
+        return True
+    if lt == "EL" and requested_days is not None and float(requested_days) > 5.0:
+        return True
+    return False
+
+
+def _role_approvers(
+    applicant_role: Optional[str], *, extended: bool
+) -> List[str]:
+    if not applicant_role:
+        return ["manager", "hr"] if extended else ["manager"]
+    role = applicant_role.strip().lower()
+    if role == "hr_admin":
+        return ["direct_record"]
+    if role == "dept_hr":
+        return ["hr_admin"]
+    if role == "manager":
+        return ["dept_hr", "hr_admin"] if extended else ["dept_hr"]
+    return ["manager", "dept_hr"] if extended else ["manager"]
+
+
+def required_notice_and_approval(
+    leave_type: str,
+    requested_days: Optional[float],
+    *,
+    applicant_role: Optional[str] = None,
+) -> Dict[str, Any]:
     """Return required advance working-day notice, approval chain, and special constraints."""
     lt = (leave_type or "").upper()
     days = float(requested_days) if requested_days is not None else None
@@ -252,19 +282,24 @@ def required_notice_and_approval(leave_type: str, requested_days: Optional[float
             return {
                 "required_notice_working_days": None,
                 "notice_rule": "1-2 working days: >=2 working days; 3-5 working days: >=5 working days; >5 working days: >=10 working days (HR-01 §1.2)",
-                "required_approvers": ["manager (plus HR if > 5 working days)"],
+                "required_approvers": (
+                    _role_approvers(applicant_role, extended=False)
+                    if applicant_role
+                    else ["manager (plus HR if > 5 working days)"]
+                ),
                 "policy_ref": "HR-01 §1.2; HR-11 §11.2",
             }
         if days <= 2.0:
-            notice, approvers = 2, ["manager"]
+            notice, ext = 2, False
         elif days <= 5.0:
-            notice, approvers = 5, ["manager"]
+            notice, ext = 5, False
         else:
-            notice, approvers = 10, ["manager", "hr"]
+            notice, ext = 10, True
         return {
             "required_notice_working_days": notice,
             "notice_rule": f"{notice} working days in advance required (HR-01 §1.2)",
-            "required_approvers": approvers,
+            "required_approvers": _role_approvers(applicant_role, extended=ext),
+            "extended_approval": ext,
             "policy_ref": "HR-01 §1.2; HR-11 §11.2",
         }
 
@@ -273,7 +308,8 @@ def required_notice_and_approval(leave_type: str, requested_days: Optional[float
             "required_notice_working_days": 1,
             "notice_rule": "At least 1 working day in advance when foreseeable; urgent requests may be submitted same day (HR-01 §1.4)",
             "max_consecutive_days": 2.0,
-            "required_approvers": ["manager"],
+            "required_approvers": _role_approvers(applicant_role, extended=False),
+            "extended_approval": False,
             "policy_ref": "HR-01 §1.4; HR-11 §11.2",
         }
 
@@ -283,21 +319,23 @@ def required_notice_and_approval(leave_type: str, requested_days: Optional[float
             "required_notice_working_days": 0,
             "notice_rule": "No advance submission required; notify manager as soon as practicable (HR-01 §1.3)",
             "medical_certificate_required": med_cert,
-            "required_approvers": ["manager"],
+            "required_approvers": _role_approvers(applicant_role, extended=False),
+            "extended_approval": False,
             "policy_ref": "HR-01 §1.3; HR-11 §11.2",
         }
 
     if lt == "LWP":
         return {
             "required_notice_working_days": 0,
-            "notice_rule": "Available when paid leave is insufficient; requires manager and HR approval (HR-01 §1.7)",
-            "required_approvers": ["manager", "hr"],
+            "notice_rule": "Available when paid leave is insufficient; requires two-stage approval where applicable (HR-01 §1.7)",
+            "required_approvers": _role_approvers(applicant_role, extended=True),
+            "extended_approval": True,
             "policy_ref": "HR-01 §1.7; HR-11 §11.2",
         }
 
     return {
         "required_notice_working_days": None,
-        "required_approvers": ["manager"],
+        "required_approvers": _role_approvers(applicant_role, extended=False),
         "policy_ref": "HR-01; HR-11 §11.2",
     }
 

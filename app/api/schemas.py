@@ -53,6 +53,24 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class GoogleCredentialRequest(BaseModel):
+    credential: str = Field(..., min_length=10, max_length=8192)
+
+
+class GoogleLinkPrepareRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=256)
+
+
+class GoogleLinkConfirmRequest(BaseModel):
+    credential: str = Field(..., min_length=10, max_length=8192)
+    link_token: str = Field(..., min_length=10, max_length=4096)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=256)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
 class RegisterRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=80)
     email: str = Field(..., min_length=5, max_length=120)
@@ -60,19 +78,46 @@ class RegisterRequest(BaseModel):
     department: str = "General"
 
 
-class CreateUserRequest(RegisterRequest):
-    role: str = "employee"
-    job_title: str = ""
+class CreateDepartmentRequest(BaseModel):
+    code: str = Field(..., min_length=2, max_length=24)
+    name: str = Field(..., min_length=2, max_length=100)
+    hr_user_id: Optional[str] = None
+
+
+class AssignDepartmentHRRequest(BaseModel):
+    hr_user_id: str = Field(..., min_length=1)
+
+
+class BalanceOverrideItem(BaseModel):
+    remaining_days: float = Field(..., ge=0)
+    reserved_days: float = Field(0.0, ge=0)
+    allocated_days: Optional[float] = Field(None, ge=0)
+    used_days: Optional[float] = Field(None, ge=0)
+
+
+class CreateUserRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=80)
+    employee_id: str = Field(..., min_length=2, max_length=32)
+    email: str = Field(..., min_length=5, max_length=120)
+    role: str = Field(..., min_length=2, max_length=32)
+    department_id: Optional[str] = None
+    department_ids: Optional[List[str]] = None
     manager_id: Optional[str] = None
-    office: str = ""
+    joining_date: str
     employment_type: str = "permanent"
-    employment_status: str = "pending_onboarding"
-    joining_date: Optional[str] = None
+    employment_status: str = "probation"
+    probation_status: Optional[str] = None
+    job_title: str = ""
+    office: str = ""
     remote_compatible: bool = True
+    leave_year: Optional[int] = None
+    balances: Optional[dict[str, BalanceOverrideItem]] = None
 
 
 class UpdateUserRequest(BaseModel):
+    name: Optional[str] = None
     role: Optional[str] = None
+    department_id: Optional[str] = None
     department: Optional[str] = None
     job_title: Optional[str] = None
     manager_id: Optional[str] = None
@@ -85,11 +130,13 @@ class UpdateUserRequest(BaseModel):
     is_active: Optional[bool] = None
 
 
-class BalanceOverrideItem(BaseModel):
-    remaining_days: float = Field(..., ge=0)
-    reserved_days: float = Field(0.0, ge=0)
-    allocated_days: Optional[float] = Field(None, ge=0)
-    used_days: Optional[float] = Field(None, ge=0)
+class DeactivateUserRequest(BaseModel):
+    emergency_suspend: bool = False
+    reason: str = ""
+
+
+class ReactivateUserRequest(BaseModel):
+    employment_status: Optional[str] = None
 
 
 class OnboardEmployeeRequest(BaseModel):

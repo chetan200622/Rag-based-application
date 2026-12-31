@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.notifier import send_emails_in_background
 from core.timeutil import today_local
-from db.models import TASK_PRIORITIES, TASK_STATUSES, Notification, Task, User
+from db.models import Department, TASK_PRIORITIES, TASK_STATUSES, Notification, Task, User
 from db.session import get_session
 from db.user_repository import resolve_group, resolve_user, user_brief
 
@@ -134,6 +134,7 @@ async def list_notifications(user_id: str, unread_only: bool = False, limit: int
                     "title": n.title,
                     "body": n.body,
                     "task_id": n.task_id,
+                    "reference_id": n.reference_id,
                     "is_read": n.is_read,
                     "created_at": n.created_at.isoformat() if n.created_at else None,
                 }
@@ -163,6 +164,51 @@ async def mark_all_read(user_id: str) -> None:
 # --------------------------------------------------------------------------
 # Assigning
 # --------------------------------------------------------------------------
+
+
+async def _dept_hr_scope(session: AsyncSession, actor_row: User) -> tuple[set[str], set[str]]:
+    """Return (assigned_dept_ids, assigned_dept_names_lower) for a dept_hr user."""
+    rows = (
+        await session.execute(
+            select(Department.id, Department.name).where(
+                Department.hr_user_id == actor_row.id,
+                Department.is_active.is_(True),
+            )
+        )
+    ).all()
+    return {r[0] for r in rows}, {r[1].strip().lower() for r in rows if r[1]}
+
+
+async def _validate_task_recipients(
+    session: AsyncSession, actor_row: User, recipients: List[User]
+) -> None:
+    """Enforce strict Phase 2A task assignment RBAC across REST and MCP."""
+    if not recipients:
+        return
+    if any(not u.is_active or u.employment_status == "inactive" for u in recipients):
+        raise TaskError("Inactive employees cannot be assigned tasks.")
+    if actor_row.role == "employee":
+        if any(u.id != actor_row.id for u in recipients):
+            raise TaskError("Employees can only create tasks for themselves. Ask HR or your manager to assign work to others.")
+    elif actor_row.role == "manager":
+        unauthorized = [
+            u.name for u in recipients
+            if u.id != actor_row.id and u.manager_id != actor_row.employee_id
+        ]
+        if unauthorized:
+            raise TaskError(
+                f"Managers can only assign tasks to themselves and their direct reports. Not authorized for: {', '.join(unauthorized)}."
+            )
+    elif actor_row.role == "dept_hr":
+        dept_ids, _ = await _dept_hr_scope(session, actor_row)
+        unauthorized = [
+            u.name for u in recipients
+            if u.id != actor_row.id and (u.role == "hr_admin" or not u.department_id or u.department_id not in dept_ids)
+        ]
+        if unauthorized:
+            raise TaskError(
+                f"Department HR can only assign tasks within assigned departments. Not authorized for: {', '.join(unauthorized)}."
+            )
 
 
 async def assign_tasks(
@@ -204,24 +250,47 @@ async def assign_tasks(
                 raise TaskError(f"I couldn't find anyone matching '{ref}'.")
 
         if department:
-            group = await resolve_group(session, department)
-            if not group:
-                raise TaskError(f"No active employees found in '{department}'.")
             is_everyone = department.strip().lower() in ("all", "everyone", "everybody", "company", "*")
             if actor_row.role == "employee":
                 raise TaskError("Only HR or managers can assign tasks to a team.")
-            if actor_row.role == "manager" and (
-                is_everyone or department.strip().lower() != actor_row.department.lower()
-            ):
-                raise TaskError("Managers can assign to individuals or to their own department. Ask HR to assign company-wide.")
-            for u in group:
-                recipients[u.id] = u
+            if actor_row.role == "manager":
+                if is_everyone:
+                    raise TaskError("Managers can assign only to themselves and their direct reports. Ask HR to assign company-wide.")
+                # Strictly resolve to the manager's own direct reports + self (never other managers' reports).
+                dep_low = department.strip().lower()
+                if dep_low not in ("my team", "team", "direct reports", (actor_row.department or "").lower()):
+                    raise TaskError("Managers can assign tasks only to their own direct team members.")
+                team_rows = (
+                    await session.execute(
+                        select(User).where(
+                            User.is_active.is_(True),
+                            or_(User.id == actor_row.id, User.manager_id == actor_row.employee_id),
+                        )
+                    )
+                ).scalars().all()
+                for u in team_rows:
+                    recipients[u.id] = u
+            elif actor_row.role == "dept_hr":
+                _, dept_names = await _dept_hr_scope(session, actor_row)
+                if is_everyone or department.strip().lower() not in dept_names:
+                    raise TaskError("Department HR can assign tasks only to their assigned departments.")
+                group = await resolve_group(session, department)
+                if not group:
+                    raise TaskError(f"No active employees found in '{department}'.")
+                for u in group:
+                    recipients[u.id] = u
+            else:
+                group = await resolve_group(session, department)
+                if not group:
+                    raise TaskError(f"No active employees found in '{department}'.")
+                for u in group:
+                    recipients[u.id] = u
 
         if not recipients:
             recipients[actor_row.id] = actor_row  # "remind me to ..." -> a task for yourself
 
-        if actor_row.role == "employee" and any(uid != actor_row.id for uid in recipients):
-            raise TaskError("Employees can only create tasks for themselves. Ask HR or your manager to assign work to others.")
+        # Validate ALL recipients atomically before creating ANY task.
+        await _validate_task_recipients(session, actor_row, list(recipients.values()))
 
         prio = norm_priority(priority)
         outbox: list = []
@@ -281,7 +350,11 @@ async def update_task(
             raise TaskError(f"Task #{task_id} doesn't exist.")
         actor_row = await session.get(User, actor.id)
         is_assignee = task.assigned_to == actor_row.id
-        is_owner = task.created_by == actor_row.id or actor_row.role == "hr"
+        is_owner = task.created_by == actor_row.id or actor_row.role == "hr_admin"
+        if not is_owner and actor_row.role == "dept_hr":
+            dept_ids, _ = await _dept_hr_scope(session, actor_row)
+            assignee_row = await session.get(User, task.assigned_to)
+            is_owner = bool(assignee_row and assignee_row.department_id in dept_ids)
         if not (is_assignee or is_owner):
             raise TaskError("You can only update tasks that are assigned to you or that you created.")
 
@@ -323,6 +396,7 @@ async def update_task(
                 raise TaskError(f"Couldn't resolve '{reassign_to}'." + (f" Did you mean: {names}?" if names else ""))
             if actor_row.role == "employee":
                 raise TaskError("Employees can't reassign tasks.")
+            await _validate_task_recipients(session, actor_row, [match])
             if match.id != task.assigned_to:
                 task.assigned_to = match.id
                 task.last_reminded_at = None
@@ -360,8 +434,14 @@ async def delete_task(actor: User, task_id: int) -> None:
         if not task:
             raise TaskError(f"Task #{task_id} doesn't exist.")
         actor_row = await session.get(User, actor.id)
-        if task.created_by != actor_row.id and actor_row.role != "hr":
-            raise TaskError("Only the person who created the task (or HR) can delete it.")
+        if task.created_by != actor_row.id and actor_row.role != "hr_admin":
+            if actor_row.role == "dept_hr":
+                dept_ids, _ = await _dept_hr_scope(session, actor_row)
+                assignee_row = await session.get(User, task.assigned_to)
+                if not (assignee_row and assignee_row.department_id in dept_ids):
+                    raise TaskError("Department HR can only delete tasks within assigned departments.")
+            else:
+                raise TaskError("Only the person who created the task (or HR Admin) can delete it.")
         await session.delete(task)
 
 
@@ -403,13 +483,33 @@ async def query_tasks(
         if not assigned_to and not assigned_by:
             if scope == "assigned_by_me":
                 q = q.where(Task.created_by == actor_row.id)
-            elif scope == "all" and actor_row.role == "hr":
+            elif scope == "all" and actor_row.role in ("hr_admin", "dept_hr"):
                 pass
             else:
                 q = q.where(Task.assigned_to == actor_row.id)
 
-        # Visibility: HR sees everything; everyone else only tasks they're part of.
-        if actor_row.role != "hr":
+        # Visibility: HR Admin sees everything; Dept HR sees assigned dept tasks + own; others only tasks they're part of.
+        if actor_row.role == "hr_admin":
+            pass
+        elif actor_row.role == "dept_hr":
+            dept_ids, _ = await _dept_hr_scope(session, actor_row)
+            if dept_ids:
+                dept_uids = list(
+                    (await session.execute(select(User.id).where(User.department_id.in_(dept_ids)))).scalars().all()
+                )
+            else:
+                dept_uids = []
+            if dept_uids:
+                q = q.where(
+                    or_(
+                        Task.assigned_to == actor_row.id,
+                        Task.created_by == actor_row.id,
+                        Task.assigned_to.in_(dept_uids),
+                    )
+                )
+            else:
+                q = q.where(or_(Task.assigned_to == actor_row.id, Task.created_by == actor_row.id))
+        else:
             q = q.where(or_(Task.assigned_to == actor_row.id, Task.created_by == actor_row.id))
 
         st = norm_status(status)

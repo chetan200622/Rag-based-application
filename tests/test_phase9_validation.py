@@ -176,44 +176,24 @@ async def test_auth_validation_and_llm_error_sanitization(people, monkeypatch):
     hdr_emp = {"Authorization": f"Bearer {create_access_token(people.eng1)}"}
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        # Registration validation & HR department escalation check
-        r_reg = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "name": f"Self Reg {tag}",
-                "email": f"self.{tag}@test.io",
-                "password": "ValidPassword123!",
-                "department": "Human Resources",
-            },
-        )
-        assert r_reg.status_code == 200
-        assert r_reg.json()["user"]["role"] == "employee"
-        assert r_reg.json()["user"]["employment_status"] == "pending_onboarding"
-
-        # Duplicate email rejected
-        r_dup = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "name": "Dup",
-                "email": f"self.{tag}@test.io",
-                "password": "ValidPassword123!",
-            },
-        )
-        assert r_dup.status_code == 400
-
-        # Short password / missing name rejected
+        # Public self-registration is permanently disabled (403)
         assert (
             await client.post(
                 "/api/v1/auth/register",
-                json={"name": "A", "email": f"x.{tag}@test.io", "password": "123"},
+                json={
+                    "name": f"Self Reg {tag}",
+                    "email": f"self.{tag}@test.io",
+                    "password": "ValidPassword123!",
+                    "department": "Human Resources",
+                },
             )
-        ).status_code == 422
+        ).status_code == 403
 
         # Wrong password and unknown user rejected
         assert (
             await client.post(
                 "/api/v1/auth/login",
-                json={"email": f"self.{tag}@test.io", "password": "WrongPassword!"},
+                json={"email": people.eng1.email, "password": "WrongPassword!"},
             )
         ).status_code == 401
         assert (
@@ -222,16 +202,6 @@ async def test_auth_validation_and_llm_error_sanitization(people, monkeypatch):
                 json={"email": "nobody@test.io", "password": "ValidPassword123!"},
             )
         ).status_code == 401
-
-        # ALLOW_SIGNUP=False enforced
-        monkeypatch.setattr("app.api.routes_auth.settings.allow_signup", False)
-        assert (
-            await client.post(
-                "/api/v1/auth/register",
-                json={"name": "Blocked", "email": f"b.{tag}@test.io", "password": "ValidPassword123!"},
-            )
-        ).status_code == 403
-        monkeypatch.setattr("app.api.routes_auth.settings.allow_signup", True)
 
         # LLM error handling: 429, invalid API key (redacted!), timeout
         fake_graph_429 = AsyncMock()

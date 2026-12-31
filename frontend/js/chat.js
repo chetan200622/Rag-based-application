@@ -188,18 +188,46 @@ export async function mount(root, params) {
     renderThreads();
   }
 
+  function parsePolicySources(srcs) {
+    const byId = new Map();
+    for (const raw of srcs) {
+      const s = String(raw || "").trim();
+      const m = s.match(/^(HR-\d{2})\b/i);
+      if (!m) continue;
+      const id = m[1].toUpperCase();
+      if (!byId.has(id)) {
+        const titleM = s.match(/^HR-\d{2}\s*[—–-]\s*([^,]+)/i);
+        byId.set(id, {
+          id,
+          title: titleM ? titleM[1].trim() : id,
+          sections: [],
+          page: null,
+          raw: s,
+        });
+      }
+      const entry = byId.get(id);
+      const secM = s.match(/Section\s+([\d.]+)/i);
+      if (secM && !entry.sections.includes(secM[1])) entry.sections.push(secM[1]);
+      const pgM = s.match(/Page\s+(\d+)/i);
+      if (pgM && entry.page == null) entry.page = Number(pgM[1]);
+    }
+    return [...byId.values()];
+  }
+
   function buildMetaRow(m) {
     const chips = [];
     const srcs = (m.sources || []).filter((s) => s && !String(s).startsWith("external_tools"));
-    const hasPolicy = srcs.some((s) => String(s).startsWith("HR-") || String(s).includes("Policy") || String(s).includes("Section"));
+    const policyCards = parsePolicySources(srcs);
+    const hasPolicy = policyCards.length > 0 || srcs.some((s) => String(s).includes("Policy") || String(s).includes("Section"));
     const hasMcp = Boolean(m.tool_used) || srcs.some((s) => String(s).includes("PostgreSQL"));
 
     if (hasPolicy && hasMcp) chips.push(h("span", { class: "chip policy", html: icon("shield") + " Combined Analysis" }));
     else if (hasPolicy) chips.push(h("span", { class: "chip policy", html: icon("book") + " Company Policy" }));
-    else if (hasMcp) chips.push(h("span", { class: "chip mcp", html: icon("wrench") + ` Employee Records` }));
+    else if (hasMcp) chips.push(h("span", { class: "chip mcp", html: icon("wrench") + " Employee Records" }));
 
     if (m.tool_used) chips.push(h("span", { class: "chip mcp", html: icon("wrench") + ` ${m.tool_used}` }));
     for (const s of srcs) {
+      if (/^HR-\d{2}\b/i.test(String(s).trim())) continue;
       const cls = String(s).includes("PostgreSQL") ? "chip mcp" : "chip policy";
       chips.push(h("span", { class: cls, html: icon(String(s).includes("PostgreSQL") ? "wrench" : "book") + ` ${s}` }));
     }
@@ -213,7 +241,42 @@ export async function mount(root, params) {
         catch { toast("Copy failed", "", "error"); }
       },
     }));
-    return h("div", { class: "meta-row" }, chips);
+
+    const out = h("div", { class: "meta-block" }, h("div", { class: "meta-row" }, chips));
+    if (policyCards.length) {
+      const cardsEl = h("div", { class: "cite-cards" }, ...policyCards.map((pc) => {
+        const metaParts = [pc.id];
+        if (pc.sections.length) metaParts.push(`Sec. ${pc.sections.join(", ")}`);
+        if (pc.page != null) metaParts.push(`p.${pc.page}`);
+        const btn = h("button", {
+          class: "btn btn-soft btn-sm cite-view-btn",
+          type: "button",
+          onclick: async () => {
+            btn.disabled = true;
+            try {
+              const blob = await api.fetchDocumentBlob(pc.id);
+              const url = URL.createObjectURL(blob) + (pc.page ? `#page=${pc.page}` : "");
+              window.open(url, "_blank", "noopener");
+              setTimeout(() => URL.revokeObjectURL(url.split("#")[0]), 60000);
+            } catch (ex) {
+              toast("Unable to open PDF", ex.message || "Document not available.", "error");
+            } finally {
+              btn.disabled = false;
+            }
+          },
+          html: icon("file") + " View PDF",
+        });
+        return h("div", { class: "cite-card" },
+          h("div", { class: "cite-info" },
+            h("b", null, pc.title),
+            h("span", { class: "muted" }, metaParts.join(" · ")),
+          ),
+          btn,
+        );
+      }));
+      out.append(cardsEl);
+    }
+    return out;
   }
 
   function disablePreviousConfirmCards() {

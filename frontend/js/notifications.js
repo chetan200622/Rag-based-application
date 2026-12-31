@@ -1,7 +1,7 @@
 // Notifications Inbox page (reuses /api/v1/notifications).
 import { api } from "./api.js";
 import { app } from "./state.js";
-import { h, icon, timeAgo, toast } from "./ui.js";
+import { h, icon, notifDestination, timeAgo, toast } from "./ui.js";
 
 export async function mount(root) {
   let filter = "all";
@@ -23,14 +23,6 @@ export async function mount(root) {
   const card = h("div", { class: "card" }, h("div", { class: "loading" }, h("div", { class: "spinner" })));
   root.replaceChildren(h("div", { class: "page-toolbar" }, tabs, markAllBtn), card);
 
-  function dest(n) {
-    const k = (n.kind || "").toLowerCase();
-    if (k.includes("task") || n.task_id) return "#/tasks" + (n.task_id ? `?focus=${n.task_id}` : "");
-    if (k === "leave_submitted" || k === "leave_stage_hr" || k === "leave_cancel_requested") return "#/team-approvals";
-    if (k.startsWith("leave_")) return "#/leaves";
-    return null;
-  }
-
   function renderTabs() {
     tabs.replaceChildren(
       h("button", { type: "button", class: filter === "all" ? "active" : "", onclick: () => { filter = "all"; renderTabs(); renderList(); } }, `All (${items.length})`),
@@ -49,7 +41,8 @@ export async function mount(root) {
       return;
     }
     card.replaceChildren(...shown.map((n) => {
-      const go = dest(n);
+      const go = notifDestination(n);
+      const targetUrl = go === "#/notifications" ? null : go;
       return h("div", { class: `notif-row${n.is_read ? "" : " unread"}`, style: "align-items:center" },
         h("span", { class: "ico", html: icon(n.kind?.startsWith("leave_") ? "calendar" : "bell") }),
         h("div", { style: "flex:1;min-width:0" },
@@ -62,12 +55,12 @@ export async function mount(root) {
             class: "btn btn-ghost btn-sm", type: "button",
             onclick: async () => { await api.readOne(n.id); app.refreshNotifications(); await load(); },
           }, "Mark read") : null,
-          go ? h("button", {
+          targetUrl ? h("button", {
             class: "btn btn-soft btn-sm", type: "button",
             onclick: async () => {
               if (!n.is_read) await api.readOne(n.id).catch(() => {});
               app.refreshNotifications();
-              app.navigate(go);
+              app.navigate(targetUrl);
             },
           }, "Open") : null,
         ),

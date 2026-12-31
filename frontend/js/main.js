@@ -1,40 +1,54 @@
-// IntelliHR application shell: auth/workspace toggle, role-based sidebar, topbar, notifications.
-import { api, session, setUnauthorizedHandler } from "./api.js";
+// IntelliHR application shell: auth/workspace toggle, 4-role sidebar, mandatory password-change guard, notifications.
+import { api, session, setPasswordChangeHandler, setUnauthorizedHandler } from "./api.js";
 import { logoMark } from "./art.js?v=taskora";
 import { app } from "./state.js";
-import { $, $$, avatar, cap, h, icon, timeAgo, toast } from "./ui.js";
+import { $, $$, avatar, h, icon, notifDestination, roleLabel, timeAgo, toast } from "./ui.js";
 
 const VIEWS = {
   landing: { loader: () => import("./landing.js"), title: "IntelliHR", sub: "" },
   login: { loader: () => import("./auth.js"), title: "Sign in", sub: "" },
-  dashboard: { loader: () => import("./dashboard.js"), title: "Dashboard", sub: "Overview of your leave, approvals, and quick AI actions" },
-  chat: { loader: () => import("./chat.js"), title: "AI Assistant", sub: "Policy RAG, live employee MCP records, eligibility & leave workflows" },
-  leaves: { loader: () => import("./leaves.js"), title: "My Leaves", sub: "Balances, eligibility-checked applications, and history" },
-  "team-approvals": { loader: () => import("./team_approvals.js"), title: "Team & Approvals", sub: "Direct reports and leave requests awaiting decision", roles: ["manager", "hr"] },
-  employees: { loader: () => import("./employees.js"), title: "Employee Management", sub: "Onboarding, reporting managers, leave records & roles", roles: ["hr"] },
-  knowledge: { loader: () => import("./knowledge.js"), title: "Knowledge Base", sub: "Published Asterbridge HR policy documents", roles: ["hr", "manager", "employee"] },
-  notifications: { loader: () => import("./notifications.js"), title: "Notifications", sub: "Leave submissions, approvals, and reminders" },
-  profile: { loader: () => import("./profile.js"), title: "My Profile", sub: "Employment details and reporting structure" },
-  tasks: { loader: () => import("./tasks.js"), title: "Tasks", sub: "Secondary workplace task board" },
+  "change-password": { loader: () => import("./change_password.js"), title: "Change Password", sub: "" },
+  dashboard: { loader: () => import("./dashboard.js"), title: "Dashboard", sub: "Overview of your workspace, leave, and approvals" },
+  chat: { loader: () => import("./chat.js?v=p4c"), title: "AI Assistant", sub: "Policy RAG, live employee MCP records, eligibility & leave workflows" },
+  departments: { loader: () => import("./departments.js"), title: "Departments", sub: "Departments and primary Department HR ownership", roles: ["hr_admin", "dept_hr"] },
+  "hr-accounts": { loader: () => import("./hr_accounts.js"), title: "HR Accounts", sub: "Provision and manage Department HR administrators", roles: ["hr_admin"] },
+  employees: { loader: () => import("./employees.js"), title: "Employee Management", sub: "Department managers, employee onboarding, and reporting hierarchy", roles: ["hr_admin", "dept_hr"] },
+  "team-approvals": { loader: () => import("./team_approvals.js"), title: "Team & Approvals", sub: "Team roster and leave requests awaiting decision", roles: ["manager", "dept_hr", "hr_admin"] },
+  leaves: { loader: () => import("./leaves.js?v=p4c"), title: "My Leaves", sub: "Balances, Comp-off claims, eligibility-checked applications, and history" },
+  wfh: { loader: () => import("./wfh.js?v=p4c"), title: "Work From Home", sub: "Hybrid work eligibility, weekly limit, and approvals" },
+  allowances: { loader: () => import("./allowances.js?v=p4c"), title: "Allowances & Reimbursements", sub: "Learning allowance approvals, receipts, and claim status" },
+  knowledge: { loader: () => import("./knowledge.js?v=p1"), title: "Knowledge Base", sub: "Published Asterbridge HR policy documents", roles: ["hr_admin", "dept_hr", "manager", "employee"] },
+  "audit-logs": { loader: () => import("./audit_logs.js"), title: "Audit History", sub: "Administrative changes, approvals, and workflow audit trail", roles: ["hr_admin"] },
+  notifications: { loader: () => import("./notifications.js"), title: "Notifications", sub: "Leave submissions, stage transitions, and reminders" },
+  profile: { loader: () => import("./profile.js"), title: "My Profile", sub: "Employment details, reporting structure, and password" },
+  tasks: { loader: () => import("./tasks.js?v=p4c"), title: "Tasks", sub: "Secondary workplace task board" },
 };
-
-const roleLabel = (r) => (r === "hr" ? "HR Admin" : cap(r || "employee"));
 
 function navItemsForRole(role) {
   const core = [
     { route: "dashboard", label: "Dashboard", ic: "dashboard" },
     { route: "chat", label: "AI Assistant", ic: "chat" },
-    { route: "leaves", label: "My Leaves", ic: "calendar" },
   ];
   const ops = [];
-  if (role === "manager" || role === "hr") {
-    ops.push({ route: "team-approvals", label: "Team & Approvals", ic: "users" });
-  }
-  if (role === "hr") {
+  if (role === "hr_admin") {
+    ops.push({ route: "departments", label: "Departments", ic: "building" });
+    ops.push({ route: "hr-accounts", label: "HR Accounts", ic: "shield" });
     ops.push({ route: "employees", label: "Employee Management", ic: "briefcase" });
+    ops.push({ route: "team-approvals", label: "Assigned Approvals", ic: "check" });
     ops.push({ route: "knowledge", label: "Knowledge Base", ic: "book" });
+    ops.push({ route: "audit-logs", label: "Audit History", ic: "history" });
+  } else if (role === "dept_hr") {
+    ops.push({ route: "departments", label: "Assigned Departments", ic: "building" });
+    ops.push({ route: "employees", label: "Employees & Managers", ic: "briefcase" });
+    ops.push({ route: "team-approvals", label: "Assigned Approvals", ic: "check" });
+  } else if (role === "manager") {
+    ops.push({ route: "team-approvals", label: "My Team & Approvals", ic: "users" });
   }
+
   const personal = [
+    { route: "leaves", label: role === "hr_admin" ? "My Leaves / Record" : "My Leaves", ic: "calendar" },
+    { route: "wfh", label: "Work From Home", ic: "home" },
+    { route: "allowances", label: "Allowances", ic: "briefcase" },
     { route: "notifications", label: "Notifications", ic: "bell", badge: () => unread },
     { route: "profile", label: "My Profile", ic: "user" },
     { route: "tasks", label: "Tasks", ic: "list", section: "Secondary" },
@@ -77,11 +91,12 @@ function renderSidebar(activeRoute) {
   $("#sbClose").innerHTML = icon("x");
   const nav = $("#sbNav");
   nav.replaceChildren();
-  const { core, ops, personal } = navItemsForRole(app.user?.role);
+  const role = app.user?.role;
+  const { core, ops, personal } = navItemsForRole(role);
 
   const addLink = (it) => {
     const bVal = typeof it.badge === "function" ? it.badge() : 0;
-    const link = h("a", {
+    nav.append(h("a", {
       class: `sb-link${activeRoute === it.route ? " active" : ""}`,
       href: `#/${it.route}`,
       onclick: () => closeMobileSb(),
@@ -89,16 +104,16 @@ function renderSidebar(activeRoute) {
       h("span", { html: icon(it.ic) }),
       h("span", null, it.label),
       bVal > 0 ? h("span", { class: "sb-badge" }, bVal > 9 ? "9+" : String(bVal)) : null,
-    );
-    nav.append(link);
+    ));
   };
 
   core.forEach(addLink);
   if (ops.length) {
-    nav.append(h("div", { class: "sb-section" }, app.user?.role === "hr" ? "HR & Operations" : "Manager Operations"));
+    const secLabel = role === "hr_admin" ? "HR Admin Controls" : role === "dept_hr" ? "Department Operations" : "Manager Operations";
+    nav.append(h("div", { class: "sb-section" }, secLabel));
     ops.forEach(addLink);
   }
-  nav.append(h("div", { class: "sb-section" }, "Account"));
+  nav.append(h("div", { class: "sb-section" }, "Personal"));
   personal.filter((p) => !p.section).forEach(addLink);
   nav.append(h("div", { class: "sb-section" }, "Tools"));
   personal.filter((p) => p.section === "Secondary").forEach(addLink);
@@ -109,7 +124,7 @@ function renderSidebar(activeRoute) {
       avatar(u.name, 34),
       h("div", { class: "sb-user-meta" },
         h("b", null, u.name),
-        h("small", null, `${u.employee_id} · ${roleLabel(u.role)}`),
+        h("small", null, `${u.employee_id || "—"} · ${roleLabel(u.role)}`),
       ),
     ),
     h("button", {
@@ -120,14 +135,6 @@ function renderSidebar(activeRoute) {
       html: icon("logout") + " Sign out",
     }),
   );
-}
-
-function notifDestination(n) {
-  const k = (n.kind || "").toLowerCase();
-  if (k.includes("task") || n.task_id) return "#/tasks" + (n.task_id ? `?focus=${n.task_id}` : "");
-  if (k === "leave_submitted" || k === "leave_stage_hr" || k === "leave_cancel_requested") return "#/team-approvals";
-  if (k.startsWith("leave_")) return "#/leaves";
-  return "#/notifications";
 }
 
 function notifPopover() {
@@ -175,7 +182,7 @@ document.addEventListener("click", (e) => { if (!e.target.closest(".popover")) c
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePopovers(); });
 
 function renderHeader(activeRoute = parseHash().name || "dashboard") {
-  if (!app.user) return;
+  if (!app.user || app.user.must_change_password) return;
   $("#burgerBtn").innerHTML = icon("menu");
   renderSidebar(activeRoute);
 
@@ -196,9 +203,14 @@ function renderHeader(activeRoute = parseHash().name || "dashboard") {
   });
 
   const u = app.user;
+  const scopeText = u.role === "hr_admin"
+    ? "Organization Root"
+    : u.role === "dept_hr" && (u.assigned_departments || []).length
+    ? u.assigned_departments.map((d) => d.code || d.name).join(", ")
+    : u.department || "Unassigned";
   const userPill = h("a", { class: "user-pill hide-sm", href: "#/profile", title: "View profile" },
     avatar(u.name, 30),
-    h("span", { class: "who" }, h("b", null, u.name), h("small", null, `${roleLabel(u.role)} · ${u.department}`)),
+    h("span", { class: "who" }, h("b", null, u.name), h("small", null, `${roleLabel(u.role)} · ${scopeText}`)),
   );
   const aiBtn = h("button", {
     class: "btn btn-primary btn-sm hide-sm", type: "button",
@@ -215,7 +227,7 @@ app.setPageHeading = (title, sub = "") => {
 app.refreshHeader = () => renderHeader();
 
 async function pollNotifications(silent = false) {
-  if (!app.user) return;
+  if (!app.user || app.user.must_change_password) return;
   try {
     const data = await api.notifications();
     const fresh = seenNotifIds ? data.items.filter((n) => !seenNotifIds.has(n.id) && !n.is_read) : [];
@@ -237,7 +249,7 @@ app.refreshNotifications = () => {
   unread = 0;
   notifItems = [];
   clearInterval(pollTimer);
-  if (app.user) {
+  if (app.user && !app.user.must_change_password) {
     pollNotifications(true);
     pollTimer = setInterval(() => !document.hidden && pollNotifications(), 10000);
   }
@@ -246,10 +258,12 @@ app.refreshNotifications = () => {
 function logout() {
   closePopovers();
   closeMobileSb();
+  $("#view").replaceChildren();
   session.set(null);
   app.user = null;
   app.profile = null;
   app.manager = null;
+  app.departments = [];
   unread = 0;
   notifItems = [];
   seenNotifIds = null;
@@ -263,6 +277,32 @@ setUnauthorizedHandler(() => {
     toast("Session expired", "Please sign in again.", "error");
   }
 });
+
+setPasswordChangeHandler(() => {
+  if (app.user) {
+    app.user.must_change_password = true;
+    clearInterval(pollTimer);
+    if (parseHash().name !== "change-password") app.navigate("#/change-password");
+  }
+});
+
+async function mountChangePasswordScreen() {
+  setViewMode("auth");
+  if (cleanup) { try { cleanup(); } catch {} cleanup = null; }
+  const mod = await VIEWS["change-password"].loader();
+  cleanup = (await mod.mount($("#authRoot"), {
+    user: app.user,
+    onComplete: async () => {
+      const me = await api.me();
+      app.user = me.user;
+      app.departments = me.departments || [];
+      session.departments = me.departments || [];
+      app.refreshNotifications();
+      app.navigate("#/dashboard");
+    },
+    onLogout: logout,
+  })) || null;
+}
 
 async function route() {
   const { name, params } = parseHash();
@@ -282,7 +322,29 @@ async function route() {
       window.scrollTo({ top: 0 });
       return;
     }
-    location.hash = `#/login?next=${encodeURIComponent(name)}`;
+    location.hash = `#/login${name && name !== "change-password" ? `?next=${encodeURIComponent(name)}` : ""}`;
+    return;
+  }
+
+  // Strictly block workspace routes, history navigation, and sidebar while must_change_password is true.
+  if (app.user.must_change_password) {
+    if (name === "login") {
+      setViewMode("auth");
+      if (cleanup) { try { cleanup(); } catch {} cleanup = null; }
+      const mod = await VIEWS.login.loader();
+      cleanup = (await mod.mount($("#authRoot"), params)) || null;
+      return;
+    }
+    if (name !== "change-password") {
+      location.hash = "#/change-password";
+      return;
+    }
+    await mountChangePasswordScreen();
+    return;
+  }
+
+  if (name === "change-password") {
+    app.navigate("#/dashboard");
     return;
   }
 
@@ -313,7 +375,19 @@ async function route() {
     return;
   }
 
-  app.setPageHeading(cfg.title, cfg.sub);
+  let pageTitle = cfg.title;
+  let pageSub = cfg.sub;
+  if (view === "departments" && app.user.role === "dept_hr") {
+    pageTitle = "Assigned Departments";
+    pageSub = "Operational departments assigned to your HR scope";
+  } else if (view === "team-approvals" && (app.user.role === "hr_admin" || app.user.role === "dept_hr")) {
+    pageTitle = "Assigned Approvals";
+    pageSub = app.user.role === "hr_admin"
+      ? "Department HR leave requests and extended manager leaves"
+      : "Department leave requests and extended employee leaves awaiting your HR review";
+  }
+
+  app.setPageHeading(pageTitle, pageSub);
   renderHeader(view);
   closeMobileSb();
 
@@ -337,6 +411,7 @@ addEventListener("hashchange", route);
     try {
       const me = await api.me();
       app.user = me.user;
+      app.departments = me.departments || [];
       session.departments = me.departments || [];
     } catch {
       session.set(null);

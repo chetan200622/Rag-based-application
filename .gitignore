@@ -1,7 +1,11 @@
 __pycache__/
 *.pyc
 .env
+.env.*
+!.env.example
 *.db
+*.sql
+*.dump
 .venv/
 venv/
 enterprisenv/
@@ -12,3 +16,8 @@ build/
 trial.ipynb
 roadmap.md
 *.zip
+backups/
+intellihr_data/receipts/
+intellihr_data/uploads/
+tmp/
+*.log

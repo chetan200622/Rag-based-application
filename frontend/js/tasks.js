@@ -23,7 +23,7 @@ export async function mount(root, params) {
   );
   root.replaceChildren(page);
 
-  const scopes = [["mine", "Assigned to me"], ["assigned_by_me", "Assigned by me"], ...(me.role === "hr" ? [["all", "All tasks"]] : [])];
+  const scopes = [["mine", "Assigned to me"], ["assigned_by_me", "Assigned by me"], ...(me.role === "hr_admin" || me.role === "dept_hr" ? [["all", "All tasks"]] : [])];
   function renderTabs() {
     tabs.replaceChildren(...scopes.map(([k, label]) => h("button", { type: "button", class: scope === k ? "active" : "", onclick: () => { scope = k; renderTabs(); load(); } }, label)));
   }
@@ -42,17 +42,17 @@ export async function mount(root, params) {
   }
 
   async function setStatus(t, status) {
-    try { await api.patchTask(t.id, { status }); toast(status === "done" ? "Nice — marked as done" : "Task updated", t.created_by && t.created_by.id !== me.id ? `${t.created_by.name} has been notified.` : "", "ok", 3200); load(); }
+    try { await api.patchTask(t.id, { status }); toast(status === "done" ? "Nice — marked as completed" : "Task updated", t.created_by && t.created_by.id !== me.id ? `${t.created_by.name} has been notified.` : "", "ok", 3200); await load(); }
     catch (ex) { toast("Couldn’t update", ex.message, "error"); }
   }
 
   function card(t) {
     const isAssignee = t.assigned_to?.id === me.id;
-    const isOwner = t.created_by?.id === me.id || me.role === "hr";
+    const isOwner = t.created_by?.id === me.id || me.role === "hr_admin" || me.role === "dept_hr";
     const actions = [];
     if (isAssignee || isOwner) {
       if (t.status === "todo") actions.push(h("button", { class: "btn btn-soft btn-sm", type: "button", onclick: () => setStatus(t, "in_progress") }, "Start"));
-      if (t.status !== "done") actions.push(h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => setStatus(t, "done"), html: icon("check") + " Done" }));
+      if (t.status !== "done") actions.push(h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => setStatus(t, "done"), html: icon("check") + " Mark completed" }));
       else actions.push(h("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: () => setStatus(t, "todo") }, "Reopen"));
     }
     const el = h("article", { class: `tk${t.id === focusId ? " flash" : ""}`, id: `task-${t.id}` },
@@ -89,7 +89,21 @@ export async function mount(root, params) {
   // ------------------------------------------------------------- new task
   async function openNew() {
     let people = [];
-    try { people = (await api.users()).filter((u) => u.id !== me.id || true); } catch {}
+    try {
+      const uRes = await api.users();
+      const all = (Array.isArray(uRes) ? uRes : (uRes.users || [])).filter((p) => p.is_active !== false && p.employment_status !== "inactive");
+      if (me.role === "hr_admin") {
+        people = all;
+      } else if (me.role === "dept_hr") {
+        const deptIds = new Set((app.user?.assigned_departments || []).map((d) => d.id));
+        people = all.filter((p) => p.id === me.id || (p.role !== "hr_admin" && (!deptIds.size || deptIds.has(p.department_id))));
+      } else if (me.role === "manager") {
+        // Managers may assign ONLY to themselves and their actual direct reports (never unrelated depts or peers).
+        people = all.filter((p) => p.id === me.id || (me.employee_id && p.manager_id === me.employee_id));
+      } else {
+        people = all.filter((p) => p.id === me.id);
+      }
+    } catch {}
     const picked = new Set();
     const title = h("input", { class: "input", placeholder: "e.g. Prepare the Q3 sales report", required: true, maxlength: 200 });
     const desc = h("textarea", { class: "textarea", placeholder: "Optional details" });
@@ -99,10 +113,17 @@ export async function mount(root, params) {
     const err = h("div", { class: "form-error", hidden: true, role: "alert" });
 
     const canAssign = me.role !== "employee";
-    const depts = [...new Set(people.map((p) => p.department))].sort();
+    const directReports = people.filter((p) => p.id !== me.id);
+    const depts = [...new Set(people.map((p) => p.department).filter(Boolean))].sort();
+    const showTeamDropdown = me.role === "hr_admin" || me.role === "dept_hr" || (me.role === "manager" && directReports.length > 0);
     const group = h("select", { class: "select" },
       h("option", { value: "" }, "— no team —"),
-      (me.role === "hr" ? ["Everyone", ...depts] : depts.filter((d) => d === me.department)).map((d) => h("option", { value: d === "Everyone" ? "everyone" : d }, d === "Everyone" ? "Everyone in the company" : `${d} team`)));
+      me.role === "manager"
+        ? h("option", { value: "my team" }, `All my direct reports + me (${people.length})`)
+        : (me.role === "hr_admin" ? ["Everyone", ...depts] : depts).map((d) =>
+            h("option", { value: d === "Everyone" ? "everyone" : d }, d === "Everyone" ? "Everyone in the company" : `${d} team`),
+          ),
+    );
 
     const list = h("div", { class: "picker-list" });
     const q = h("input", { class: "input", placeholder: "Search people…", "aria-label": "Search people", oninput: draw });
@@ -132,7 +153,7 @@ export async function mount(root, params) {
           h("div", { class: "field" }, h("label", null, "Title"), title),
           h("div", { class: "field" }, h("label", null, "Details"), desc),
           canAssign ? h("div", { class: "field" }, h("span", { class: "label" }, "Assign to"), h("div", { class: "picker" }, q, list), h("small", { style: "color:var(--muted)" }, "Leave empty to keep it for yourself.")) : h("p", { style: "color:var(--muted)" }, "This task will be added to your own list. Ask HR or your manager to assign work to others."),
-          canAssign ? h("div", { class: "field" }, h("label", null, "…or a whole team"), group) : null,
+          canAssign && showTeamDropdown ? h("div", { class: "field" }, h("label", null, me.role === "manager" ? "…or your entire team" : "…or a whole team"), group) : null,
           h("div", { class: "row2" }, h("div", { class: "field" }, h("label", null, "Priority"), prio), h("div", { class: "field" }, h("label", null, "Due date"), due)),
           err],
         foot: [h("button", { class: "btn btn-ghost", type: "button", onclick: close }, "Cancel"), submit],

@@ -228,9 +228,10 @@ async def evaluate_leave_eligibility(
     emp = prof_res["employee"]
     emp_id = emp["employee_id"]
 
-    # Fetch reporting manager details when querying own eligibility (or use manager_id from profile)
+    # Fetch designated first-level reviewer details when querying own eligibility
     mgr_info: Optional[Dict[str, Any]] = None
-    if _is_self_ref(actor, target_employee) and emp.get("manager_id"):
+    emp_role = emp.get("role", "employee")
+    if _is_self_ref(actor, target_employee) and emp_role != "hr_admin":
         mgr_env = await mcp_client.call_tool("get_manager_details", actor)
         mcp_sources.append({"tool": "get_manager_details", "arguments": {}, "result": mgr_env["result"]})
         mgr_info = mgr_env["result"].get("manager")
@@ -399,8 +400,10 @@ async def evaluate_leave_eligibility(
     elif bal_env is not None and not norm_lt:
         bal_year = bal_env["result"].get("leave_year")
 
-    # Notice period & approval chain (HR-01 §1.2–1.4, §1.7; HR-11 §11.2)
-    notice_info = required_notice_and_approval(norm_lt or "", effective_days)
+    # Notice period & role-specific approval chain
+    notice_info = required_notice_and_approval(
+        norm_lt or "", effective_days, applicant_role=emp.get("role")
+    )
     req_notice = notice_info.get("required_notice_working_days")
     if parsed_start and not date_error and norm_lt:
         ref_today = reference_today()
@@ -460,8 +463,8 @@ async def evaluate_leave_eligibility(
         missing_info.append("Specify the number of working days or start/end dates.")
     if (not parsed_start or not parsed_end) and not date_clarification:
         missing_info.append("Provide start and end dates to verify exact office holidays, advance notice, and overlapping leave requests.")
-    if not emp.get("manager_id"):
-        conditions.append("No reporting manager is assigned in your profile; HR review is required.")
+    if emp.get("role", "employee") == "employee" and not emp.get("manager_id"):
+        conditions.append("No reporting manager is assigned in your profile; reporting manager configuration is required.")
 
     # Final deterministic verdict
     if conflicts:
@@ -660,12 +663,34 @@ async def evaluate_wfh_eligibility(
         )
         approvers = ["manager (confirm schedule only if exceptional holiday coverage is needed)"]
     else:
-        status = "conditionally_eligible"
-        missing.append(
-            "Approved weekly WFH usage records are not stored in the current leave database, "
-            "so remaining days within the 2-day/week routine limit (HR-02 §2.2) cannot be verified automatically."
+        # Check live WFH weekly usage and leave conflicts via the WFH service
+        from db.wfh_workflow_service import get_wfh_eligibility as _live_wfh_check
+
+        live = await _live_wfh_check(
+            actor["id"],
+            start_date=parsed_start,
+            end_date=parsed_end,
+            request_type="routine",
+            target_employee=target_employee,
         )
-        approvers = ["manager (plus HR if requesting >2 remote days in a week under HR-02 §2.4)"]
+        if live.get("error"):
+            status = "not_eligible"
+            failed.append(live["error"])
+            approvers = ["manager"]
+        else:
+            status = live["eligibility_status"]
+            checks = live.get("checks", checks)
+            failed = live.get("failed_reasons", [])
+            conditions.extend(live.get("warnings", []))
+            approvers = live.get("required_approvers", ["manager"])
+            wk_list = live.get("weekly_usage") or []
+            if wk_list:
+                mcp_sources.append({
+                    "tool": "get_wfh_usage",
+                    "arguments": {"week_of": wk_list[0]["week_start"]},
+                    "result": wk_list[0],
+                })
+        missing = [date_clarification] if date_clarification else []
 
     return {
         "domain": "wfh",

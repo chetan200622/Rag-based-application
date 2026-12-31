@@ -41,7 +41,7 @@ async def people(schema):
 
     p = P()
     p.tag = tag
-    p.hr = await make("Hana", "hr", "Human Resources")
+    p.hr = await make("Hana", "hr_admin", "Human Resources")
     p.mgr = await make("Marco", "manager", f"Eng{tag}")
     p.eng1 = await make("Priya", "employee", f"Eng{tag}")
     p.eng2 = await make("Pavan", "employee", f"Eng{tag}")

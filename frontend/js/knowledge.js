@@ -5,7 +5,7 @@ import { app } from "./state.js";
 import { fmtDate, h, icon, timeAgo, toast } from "./ui.js";
 
 export async function mount(root) {
-  const isHr = app.user.role === "hr";
+  const isHrAdmin = app.user.role === "hr_admin";
   let docs = [];
   let filter = "";
 
@@ -18,7 +18,7 @@ export async function mount(root) {
     onclick: () => fileInput.click(),
     html: icon("upload") + " Upload Policy",
   });
-  const dropzone = isHr
+  const dropzone = isHrAdmin
     ? h("div", {
         class: "dropzone",
         ondragover: (e) => { e.preventDefault(); dropzone.classList.add("over"); },
@@ -92,13 +92,29 @@ export async function mount(root) {
         h("td", null, d.effective_date ? fmtDate(d.effective_date) : "—"),
         h("td", null, String(d.chunks || 0)),
         h("td", null, d.added ? timeAgo(d.added) : "—", d.uploaded_by ? h("div", { class: "muted", style: "font-size:11.5px" }, d.uploaded_by) : null),
-        h("td", null, h("div", { style: "display:flex;gap:6px" },
+        h("td", null, h("div", { style: "display:flex;gap:6px;flex-wrap:wrap" },
+          d.file_available !== false
+            ? h("button", {
+                class: "btn btn-soft btn-sm", type: "button",
+                onclick: async () => {
+                  try {
+                    const blob = await api.fetchDocumentBlob(d.source || d.document_id);
+                    const url = URL.createObjectURL(blob);
+                    window.open(url, "_blank", "noopener");
+                    setTimeout(() => URL.revokeObjectURL(url), 60000);
+                  } catch (ex) {
+                    toast("Unable to open document", ex.message, "error");
+                  }
+                },
+                html: icon("file") + " View",
+              })
+            : null,
           h("button", {
             class: "btn btn-ghost btn-sm", type: "button",
             onclick: () => app.navigate(`#/chat?ask=${encodeURIComponent(`Summarize ${d.document_id || d.title || d.source} key rules.`)}`),
             html: icon("chat") + " Ask",
           }),
-          isHr
+          isHrAdmin
             ? h("button", {
                 class: "btn btn-danger btn-sm", type: "button",
                 onclick: async () => {

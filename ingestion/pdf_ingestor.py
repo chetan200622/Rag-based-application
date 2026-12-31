@@ -44,6 +44,12 @@ def _load_manifest() -> Dict[str, Dict[str, Any]]:
         return {}
 
 
+def reload_manifest() -> Dict[str, Dict[str, Any]]:
+    """Clear the cached manifest so targeted re-indexing picks up updated versions."""
+    _load_manifest.cache_clear()
+    return _load_manifest()
+
+
 def _clean_page_lines(raw_text: str, doc_title: str = "") -> List[str]:
     lines: List[str] = []
     for raw in (raw_text or "").splitlines():
@@ -198,6 +204,37 @@ async def ingest_pdf(
     return len(ids)
 
 
+async def reingest_policy_files(
+    filenames: List[str],
+    kb_dir: Optional[Path] = None,
+    uploaded_by: str = "HR Admin",
+) -> List[Dict[str, Any]]:
+    """Re-index only the specified policy PDF filenames, replacing their old chunks."""
+    if kb_dir is None:
+        base = Path(settings.intellihr_data_dir)
+        if not base.is_absolute():
+            base = Path(__file__).resolve().parent.parent / base
+        kb_dir = base / "knowledge_base"
+    reload_manifest()
+    results: List[Dict[str, Any]] = []
+    for name in filenames:
+        pdf_path = kb_dir / name
+        if not pdf_path.exists():
+            raise FileNotFoundError(f"Policy file not found: {pdf_path}")
+        started = datetime.now(timezone.utc)
+        count = await ingest_pdf(str(pdf_path), source_name=pdf_path.name, uploaded_by=uploaded_by)
+        replaced_chunks = await delete_source(pdf_path.name, before=started)
+        results.append(
+            {
+                "filename": pdf_path.name,
+                "chunks_ingested": count,
+                "removed_old_chunks": replaced_chunks,
+                "replaced_previous": replaced_chunks > 0,
+            }
+        )
+    return results
+
+
 async def ingest_knowledge_base_directory(
     kb_dir: Optional[Path] = None,
     uploaded_by: str = "HR Admin",
@@ -211,6 +248,7 @@ async def ingest_knowledge_base_directory(
     if not kb_dir.exists():
         raise FileNotFoundError(f"Knowledge base directory not found: {kb_dir}")
 
+    reload_manifest()
     results: List[Dict[str, Any]] = []
     for pdf_path in sorted(kb_dir.glob("*.pdf")):
         started = datetime.now(timezone.utc)
