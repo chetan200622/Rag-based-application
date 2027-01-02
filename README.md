@@ -167,16 +167,17 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 ## Example AI Assistant Queries
 
-- **RAG (Policy):** *"Who approves my normal earned leave versus more than 5 days?"*
-- **MCP Read:** *"What is my employee ID and who is my manager?"* / *"Show my team members"*
-- **Combined RAG + MCP:** *"Am I eligible for 3 days of casual leave?"*
+- **RAG (Policy):** *"Who approves my normal earned leave versus more than 5 days?"* / *"What is our learning allowance policy?"*
+- **MCP Read:** *"What is my employee ID and who is my manager?"* / *"How many WFH days have I used this week?"* / *"How much Comp-off balance do I have?"*
+- **Consolidated Requests & History:** *"What applications of mine are still waiting for approval?"* / *"Give me a summary of the approvals I made this month."*
+- **Multi-Intent & Combined RAG + MCP:** *"How much earned leave and learning allowance do I have remaining?"* / *"Am I eligible for 3 days of casual leave?"*
 - **MCP Write (Confirmation-Gated):**
   - *"Apply for 1 day of casual leave on 2026-12-28 for dentist visit"* → `confirm`
+  - *"Apply for WFH on 2027-02-09 for home maintenance"* → `confirm`
+  - *"I worked 8 hours on 2026-12-26 with authorization HWA-26006. Submit my Comp-off claim."* → `confirm`
+  - *"Request approval for a Python certification course costing ₹3,000."* → `confirm`
   - *"Approve leave request LV-XXXXX with remarks Approved"* → `confirm`
-  - *"Reject leave request LV-XXXXX because release freeze"* → `confirm`
-  - *"Cancel my leave request LV-XXXXX"* → `confirm`
-  - *"Record 1 day of earned leave for me on 2026-12-29"* → `confirm` (HR Admin)
-  - *"Assign a task titled Security Audit to PE1XXXX"* / *"Mark task #123 as done"*
+  - *"Assign a task titled Security Audit to PE1XXXX"* / *"Mark my API testing task as completed"* → `confirm`
 
 ---
 
@@ -186,8 +187,9 @@ Always run automated tests against an isolated PostgreSQL + `pgvector` test data
 
 ```powershell
 $env:TEST_DATABASE_URL="postgresql+asyncpg://postgres:postgres@localhost:5432/ekc_test"
-pytest tests/test_phase_f_rag_mcp_llm.py tests/test_phase_e_frontend.py tests/test_phase_b_c_org.py tests/test_phase_d_workflow.py tests/test_tasks.py tests/test_phase5_eligibility_and_multitool.py tests/test_phase9_validation.py tests/test_db.py tests/test_routing.py tests/test_security.py -v
+pytest tests/test_db.py tests/test_security.py tests/test_google_auth.py tests/test_domain_restriction.py tests/test_tasks.py tests/test_phase_b_c_org.py tests/test_phase_f_rag_mcp_llm.py tests/test_phase1_mcp_enhancements.py tests/test_phase2b_wfh_and_tasks.py tests/test_phase3a_reimbursements.py tests/test_consolidated_requests.py -k "not live_classifier" -q
 ```
+*(59 active 4-role deterministic/mocked tests; live LLM classifier tests are deselected so the suite consumes 0 Groq API calls.)*
 
 Syntax-check frontend JS:
 ```powershell
@@ -208,8 +210,9 @@ IntelliHR supports optional **Google Identity Services (GIS)** sign-in using the
 4. **First-login activation flow:** After HR creates an account, the user signs in once with their registered email and temporary password, then chooses either:
    - **Continue with Google:** verifies the Google ID token, enforces an exact match with the registered IntelliHR email, links the unique `google_sub`, disables the temporary password permanently, and issues a fresh IntelliHR session token.
    - **Create a password instead:** uses the standard password-change screen with complexity rules.
-5. **Subsequent logins:** Linked users can click **Continue with Google** directly on the login page. Unknown or unlinked Google accounts are rejected (no auto-signup or email-only auto-linking).
-6. **Recovery:** HR can issue a password reset (`reset-password`), which sets a new temporary password and requires re-activation (via password or re-linking Google).
+5. **Existing users:** Already-activated users of any role can link Google from **My Profile → Sign-in methods** after verifying their current IntelliHR password.
+6. **Subsequent logins:** Linked users can click **Continue with Google** directly on the login page. Unknown or unlinked Google accounts are rejected (no auto-signup or email-only auto-linking).
+7. **Recovery:** HR can issue a password reset (`reset-password`), which sets a new temporary password and requires re-activation (via password or re-linking Google).
 
 ---
 
@@ -234,7 +237,8 @@ The existing `Dockerfile` is cloud-ready:
 
 - In-app notifications only (optional SMTP email vars are supported in `.env.example`, disabled by default).
 - Public self-registration is intentionally disabled; accounts are created by `hr_admin` or `dept_hr`.
-- Legacy pre-Phase-B test files (`test_hr_reporting_manager_approvals.py`, `test_security_hardening.py`, `test_phase3_hr.py`, `test_phase4_mcp_read.py`, `test_phase6_leave_workflow.py`) remain in `tests/` for history and target the superseded centralized `role="hr"` model.
+- Internet Allowance, Salary/Payslips, Health Insurance claims, and Business Travel reimbursement are intentionally RAG-only policy topics (no personal records or submission workflows).
+- Legacy pre-Phase-B test files (`test_hr_reporting_manager_approvals.py`, `test_security_hardening.py`, `test_phase3_hr.py`, `test_phase4_mcp_read.py`, `test_phase5_eligibility_and_multitool.py`, `test_phase6_leave_workflow.py`) remain in `tests/` for history and target the superseded centralized `role="hr"` model.
 - `demo_documents/` holds legacy upstream sample files not used by IntelliHR.
 
 ## License
